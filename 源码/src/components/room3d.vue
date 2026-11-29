@@ -171,17 +171,14 @@
       :style="{ left: catMenu.x * 100 + '%', top: catMenu.y * 100 + '%' }"
       @pointerdown.stop
     >
-      <div class="cat-menu">
-        <button
-          v-for="(m, i) in CAT_MENU"
-          :key="m.act"
-          type="button"
-          :style="{ '--i': i }"
-          @click.stop="catAction(m.act)"
-        >
-          {{ m.label }}
-        </button>
-      </div>
+      <!-- 菜单面板和 2D 页面那只猫共用同一个组件（petActionMenu.vue），
+           这里只负责把它贴在猫头上 + 播一次光环/火星特效 -->
+      <PetActionMenu
+        class="cat-menu"
+        variant="3d"
+        :items="CAT_MENU"
+        @select="catAction"
+      />
       <span class="cat-fx" aria-hidden="true">
         <i class="cat-ring"></i>
         <i v-for="s in CAT_FX_SPARKS" :key="s.id" class="cat-spark" :style="s.style"></i>
@@ -323,6 +320,8 @@ import { useGuideStore } from '@/stores/guide'
 import { call } from '@/api/cloud'
 import AiCompanion from './aiCompanion.vue'
 import MemTimeline from './memTimeline.vue'
+// 宠物互动菜单：和 2D 页面那只猫共用同一个面板组件（样式只维护一份）
+import PetActionMenu from './petActionMenu.vue'
 // 加载页背景（原来是一层径向渐变，按需求换成 background.png）：大屏用 1600w、小屏用 900w
 import ROOM_LOADING_BG from '@/assets/opt/roomLoading.webp'
 import ROOM_LOADING_BG_SM from '@/assets/opt/roomLoading-sm.webp'
@@ -2209,43 +2208,8 @@ onUnmounted(() => {
     transform: translate(-50%, -100%) translateY(-10px) scale(1);
   }
 }
-.cat-menu {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid #f0dcc9;
-  border-radius: 12px;
-  background: #fffdf9;
-  box-shadow: 0 10px 26px rgba(20, 14, 10, 0.34);
-}
-.cat-menu button {
-  padding: 5px 14px;
-  border: none;
-  border-radius: 8px;
-  background: #fbeee2;
-  color: #8a5f43;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.15s ease;
-  /* 三个按钮依次登场（--i 由模板按序号写入），比整块一起出现更有生气 */
-  animation: cat-item 0.3s cubic-bezier(0.2, 1.4, 0.5, 1) both;
-  animation-delay: calc(var(--i, 0) * 0.055s + 0.06s);
-}
-@keyframes cat-item {
-  0% {
-    opacity: 0;
-    transform: translateY(7px) scale(0.88);
-  }
-  100% {
-    opacity: 1;
-    transform: none;
-  }
-}
-.cat-menu button:hover {
-  background: #f6ddc6;
-}
+/* 菜单面板的外观在 components/petActionMenu.vue（variant="3d"），
+   和 2D 页面那只猫共用；这里只剩贴着头顶的定位与 cat-pop 弹出动画 */
 
 /* ---- 菜单弹出的那一下特效：一圈扩散光环 + 几点往外飞的火星 ----
    锚在 .cat-menu-wrap 的底部中心，也就是猫头顶那个点上。 */

@@ -1,0 +1,98 @@
+<template>
+  <!-- 宠物互动菜单：竖排按钮，点一下抛 select(act) 给调用方。
+       只负责「长什么样 + 报哪个动作」，弹出位置和出现动画留在调用方：
+         · 2D 常驻小猫：class="pet-menu"，绝对定位贴在猫头顶（petCompanion.vue）
+         · 3D 房间那只：class="cat-menu"，按 3D 侧回的归一化坐标贴猫头，外加光环火星（room3d.vue）
+       两边的差异（内边距 / 阴影 / 是否逐项登场）用 variant 区分，改菜单样式只改这一处。 -->
+  <div class="pam" :class="'pam-' + variant">
+    <button
+      v-for="(m, i) in items"
+      :key="m.act"
+      type="button"
+      :class="{ 'is-primary': m.tone === 'primary' }"
+      :style="{ '--i': i }"
+      @click.stop="$emit('select', m.act)"
+    >
+      {{ m.label }}
+    </button>
+  </div>
+</template>
+
+<script setup>
+// items: [{ act, label, tone?: 'primary' }]
+//   tone='primary' 用来突出低频但重要的项（2D 的「请教我」）
+defineProps({
+  items: { type: Array, required: true },
+  variant: { type: String, default: '2d' }, // '2d' | '3d'
+})
+defineEmits(['select'])
+</script>
+
+<style scoped>
+.pam {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid #f0dcc9;
+  border-radius: 12px;
+  background: #fffdf9;
+}
+
+/* 3D 画面比 2D 页面亮且更花，阴影要更重一点才立得起来 */
+.pam-2d {
+  box-shadow: 0 8px 20px rgba(120, 80, 40, 0.18);
+}
+
+.pam-3d {
+  box-shadow: 0 10px 26px rgba(20, 14, 10, 0.34);
+}
+
+.pam button {
+  border: none;
+  border-radius: 8px;
+  background: #fbeee2;
+  color: #8a5f43;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.pam-2d button {
+  padding: 5px 12px;
+}
+
+.pam-3d button {
+  padding: 5px 14px;
+  /* 三个按钮依次登场（--i 由模板按序号写入），比整块一起出现更有生气 */
+  animation: pam-item 0.3s cubic-bezier(0.2, 1.4, 0.5, 1) both;
+  animation-delay: calc(var(--i, 0) * 0.055s + 0.06s);
+}
+
+@keyframes pam-item {
+  0% {
+    opacity: 0;
+    transform: translateY(7px) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.pam button:hover {
+  background: #f6ddc6;
+}
+
+/* 「请教我」：再看一遍新手引导，属于低频但重要的操作，颜色拎出来 */
+.pam button.is-primary {
+  background: #fff3e2;
+  color: #b8762c;
+  font-weight: 600;
+}
+
+.pam button.is-primary:hover {
+  background: #ffe7c9;
+}
+</style>

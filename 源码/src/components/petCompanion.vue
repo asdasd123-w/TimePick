@@ -16,16 +16,8 @@
     </div>
     <div v-if="say" class="pet-say">{{ say }}</div>
     <div v-if="thought" class="pet-thought">{{ thought }}</div>
-    <div v-if="menu" class="pet-menu">
-      <button type="button" @click.stop="doPat">摸摸头</button>
-      <button type="button" @click.stop="doWave">打招呼</button>
-      <button type="button" @click.stop="doGaze">望望天</button>
-      <button type="button" @click.stop="doHug">要抱抱</button>
-      <button type="button" @click.stop="doChat">找小橘聊天</button>
-      <!-- 想再听一遍引导: 从「写第一篇日记」重头走一遍 -->
-      <button type="button" class="pet-menu-teach" @click.stop="doTeach">请教我</button>
-      <button type="button" @click.stop="doStop">取消动作</button>
-    </div>
+    <!-- 菜单本体是公共组件（3D 房间那只猫用的是同一个），这里只管位置和点完干什么 -->
+    <PetActionMenu v-if="menu" class="pet-menu" :items="PET_MENU" @select="onMenuSelect" />
     <!-- 点击粒子特效 -->
     <span v-for="p in parts" :key="p.id" class="pet-part" :style="p.style">{{ p.ch }}</span>
     <!-- 外层固定占位盒, 内层按帧精确裁切, 避免露出相邻行; key 变化重播挤压动画 -->
@@ -63,6 +55,34 @@ import { cloudApi } from '@/api/cloud'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
 import { useSpacePrefsStore } from '@/stores/spacePrefs'
 import { GUIDE_TEXT, useGuideStore } from '@/stores/guide'
+// 菜单面板：2D 小猫和 3D 房间里那只共用同一个组件，样式只维护一份
+import PetActionMenu from './petActionMenu.vue'
+
+// 点小猫弹出的菜单项。动作名只在这里出现一次，点了干什么见下面的 onMenuSelect
+const PET_MENU = [
+  { act: 'pat', label: '摸摸头' },
+  { act: 'wave', label: '打招呼' },
+  { act: 'gaze', label: '望望天' },
+  { act: 'hug', label: '要抱抱' },
+  { act: 'chat', label: '找小橘聊天' },
+  // 想再听一遍引导: 从「写第一篇日记」重头走一遍（低频但重要，颜色单独拎出来）
+  { act: 'teach', label: '请教我', tone: 'primary' },
+  { act: 'stop', label: '取消动作' },
+]
+
+/** 菜单项 → 既有动作函数。没登记的动作直接忽略，不会抛错。 */
+function onMenuSelect(act) {
+  const run = {
+    pat: doPat,
+    wave: doWave,
+    gaze: doGaze,
+    hug: doHug,
+    chat: doChat,
+    teach: doTeach,
+    stop: doStop,
+  }[act]
+  if (run) run()
+}
 
 const companion = useCompanionStore()
 const spacePrefs = useSpacePrefsStore()
@@ -1235,36 +1255,14 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 互动菜单 */
+/* 互动菜单：外观（面板底色/圆角/阴影/按钮/悬停/「请教我」配色）都在
+   components/petActionMenu.vue 里，和 3D 房间那只猫共用；这里只留定位 */
 .pet-menu {
   position: absolute;
   bottom: 100%;
   left: 50%;
   transform: translateX(-50%);
   margin-bottom: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  border: 1px solid #f0dcc9;
-  border-radius: 12px;
-  background: #fffdf9;
-  box-shadow: 0 8px 20px rgba(120, 80, 40, 0.18);
-}
-
-.pet-menu button {
-  padding: 5px 12px;
-  border: none;
-  border-radius: 8px;
-  background: #fbeee2;
-  color: #8a5f43;
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.pet-menu button:hover {
-  background: #f6ddc6;
 }
 
 /* 宠物靠近顶部时, 菜单/气泡/想法翻到下方避免出屏 */
@@ -1287,16 +1285,6 @@ onUnmounted(() => {
   border-left: 1px solid #f0d6c0;
   border-top: 1px solid #f0d6c0;
   border-radius: 3px 0 0 0;
-}
-
-/* 菜单里的「请教我」：和别的项区分开一点，它是"再看一遍引导"这种低频操作 */
-.pet-menu button.pet-menu-teach {
-  background: #fff3e2;
-  color: #b8762c;
-  font-weight: 600;
-}
-.pet-menu button.pet-menu-teach:hover {
-  background: #ffe7c9;
 }
 
 .pet-root.flip .pet-thought {
