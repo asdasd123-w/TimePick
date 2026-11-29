@@ -968,3 +968,26 @@ git show <提交哈希>          # 看某一次提交的完整改动
 
 - `源码/server/index.js`（密钥校验、错误中文化、首帧挑选）
 - `源码/src/components/admin.vue`（密钥状态提示「后台存的是无效内容」）
+
+### 48 · 2026-11-29 · refactor(宠物): 互动菜单抽成公共组件
+
+提交 `26d6e25` · 3 个文件 · +142 / −92 行
+
+> 同一个「点小猫弹出的菜单」原来写了两份：2D 常驻小猫在 `petCompanion.vue` 里
+> 摆了 7 个 `<button>`，3D 房间里那只在 `room3d.vue` 里又摆一遍，还额外复制了
+> 一整套 `.cat-menu` 样式（面板底色、圆角、悬停、逐项登场动画）。改一个颜色要动
+> 两个文件，只改一边就会出现"2D 和 3D 的菜单长得不一样"。
+>
+> 现在统一到 `components/petActionMenu.vue`：`items` 传 `{ act, label, tone }` 数组，
+> 点一下抛 `select(act)`，调用方决定具体干什么；`variant="2d" | "3d"` 保留两边
+> 原本的差异（内边距、阴影深浅、3D 才有的逐项登场动画）；定位与弹出动画仍留在
+> 各自组件里（2D 贴猫头顶，3D 按 3D 侧回的归一化坐标贴猫头 + 光环火星）。
+>
+> 项目保持不变 —— 3D 那只猫在 Cocos 里只有 `beckon / chat / stop` 三个动作，
+> 摸摸头、望望天、要抱抱没有骨骼动画，所以 3D 菜单仍是 3 项。
+
+涉及文件：
+
+- `源码/src/components/petActionMenu.vue`（新增，菜单面板本体）
+- `源码/src/components/petCompanion.vue`（7 项数据 + 动作映射，样式只留定位）
+- `源码/src/components/room3d.vue`（改用组件，删掉重复的 `.cat-menu` 样式）
