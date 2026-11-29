@@ -266,6 +266,32 @@
            这里只留左上角的"返回 + 视角导航"。 -->
     </div>
 
+    <!-- 小猫互动：和侧栏那份一样，不点猫也能直接下指令，只是这里常驻在画面右侧。
+         板子是暖色半透明玻璃（跟底部那条记忆时间线同一套质感）：底图是明亮的水彩小岛，
+         纯白卡片会像贴纸。★ 不写 backdrop-filter —— 底下是每秒重绘的 WebGL 画布，
+         磨砂会把帧率砍一半，玻璃感靠半透明渐变 + 白描边 + 内高光做出来。 -->
+    <div
+      v-if="built && !booting && !companion.showAi && !detail"
+      class="room-pet"
+      @pointerdown.stop
+    >
+      <p class="rp-head">
+        <PetSprite :height="24" />
+        <span>小猫互动</span>
+      </p>
+      <div class="rp-grid">
+        <button
+          v-for="m in CAT_MENU"
+          :key="m.act"
+          type="button"
+          :class="{ 'rp-wide': m.act === 'stop' }"
+          @click="catAction(m.act)"
+        >
+          {{ m.label }}
+        </button>
+      </div>
+    </div>
+
     <!-- ★ 2026-10-27 用户要求：折叠手柄要「就在操作提示栏旁边」，不能一个在右上角、一个在右边缘
          竖直居中（相距 200 多像素，完全看不出两者是一伙的）。
          做法：提示卡和手柄放进同一个 flex 容器 .hint-wrap（贴右上角），手柄自动吸在卡片右缘、
@@ -320,6 +346,8 @@ import { useGuideStore } from '@/stores/guide'
 import { call } from '@/api/cloud'
 import AiCompanion from './aiCompanion.vue'
 import MemTimeline from './memTimeline.vue'
+// 互动板左上角的小猫头像（取坐着眨眼的首帧）
+import PetSprite from './petSprite.vue'
 // 宠物互动菜单：和 2D 页面那只猫共用同一个面板组件（样式只维护一份）
 import PetActionMenu from './petActionMenu.vue'
 // 加载页背景（原来是一层径向渐变，按需求换成 background.png）：大屏用 1600w、小屏用 900w
@@ -1606,6 +1634,72 @@ onUnmounted(() => {
 /* 操作提示 + 折叠手柄共用外框（2026-10-27）：贴右上角，横向 flex。
    手柄跟着卡片走 —— 卡片展开时吸在卡片右缘竖直居中，收起时容器只剩手柄，
    落在卡片原本的位置附近，不会像以前那样一个在右上、一个在右中，隔 200px 看不出关系。 */
+/* ---- 画面右侧常驻的小猫互动板 ---- */
+.room-pet {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  translate: 0 -50%;
+  z-index: 7;
+  box-sizing: border-box;
+  /* 194px: 两列时每格 80px，「找小橘聊天」才刚好一行（再窄就折成「找小橘聊/天」） */
+  width: 194px;
+  padding: 10px 10px 11px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 246, 233, 0.92);
+  /* 奶白暖玻璃：底图是明亮的水彩小岛，太透会糊成一片看不清字，
+     所以取「能读清按钮、又还能透出一点岛色」的浓度；
+     配色跟点猫弹出的那块米色菜单（petActionMenu）保持一致。 */
+  background: linear-gradient(180deg, rgba(255, 253, 249, 0.9), rgba(255, 246, 236, 0.86));
+  box-shadow:
+    0 14px 34px rgba(58, 34, 16, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.rp-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding-left: 2px;
+  font-size: 12.5px;
+  letter-spacing: 1px;
+  color: #8a5f43;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+/* 两列（一行两个），和侧栏那份保持同一种排布 */
+.rp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rp-grid button {
+  padding: 8px 4px;
+  border: 1px solid rgba(238, 214, 190, 0.75);
+  border-radius: 10px;
+  background: #fbeee2;
+  color: #8a5f43;
+  font-size: 13px;
+  line-height: 1.3;
+  letter-spacing: 0.5px;
+  white-space: normal;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    transform 0.16s ease;
+}
+
+.rp-grid button:hover {
+  background: #f6ddc6;
+  transform: translateY(-1px);
+}
+
+.rp-grid button.rp-wide {
+  grid-column: 1 / -1;
+}
+
 .hint-wrap {
   position: absolute;
   right: 0;
@@ -2544,6 +2638,26 @@ onUnmounted(() => {
     top: calc(56px + env(safe-area-inset-top, 0px));
     width: auto;
     height: 62%;
+  }
+  /* 小猫互动板：手机上贴右边缘。★ 改成单列：
+     136px 里两列每格只剩 57px，「找小橘聊天」会折成「找小橘聊/天」，很难看。 */
+  .room-pet {
+    right: 8px;
+    width: 132px;
+    padding: 8px 8px 9px;
+    border-radius: 14px;
+  }
+  .rp-head {
+    margin-bottom: 6px;
+    font-size: 12px;
+  }
+  .rp-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .rp-grid button {
+    padding: 8px 3px;
+    font-size: 12.5px;
   }
 }
 </style>

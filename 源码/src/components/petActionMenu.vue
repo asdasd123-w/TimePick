@@ -1,15 +1,16 @@
 <template>
-  <!-- 宠物互动菜单：竖排按钮，点一下抛 select(act) 给调用方。
-       只负责「长什么样 + 报哪个动作」，弹出位置和出现动画留在调用方：
+  <!-- 宠物互动菜单：点一下抛 select(act) 给调用方，只负责「长什么样 + 报哪个动作」。
+       弹出位置和出现动画留在调用方：
          · 2D 常驻小猫：class="pet-menu"，绝对定位贴在猫头顶（petCompanion.vue）
          · 3D 房间那只：class="cat-menu"，按 3D 侧回的归一化坐标贴猫头，外加光环火星（room3d.vue）
-       两边的差异（内边距 / 阴影 / 是否逐项登场）用 variant 区分，改菜单样式只改这一处。 -->
+         · 左侧导航栏：variant="nav"，两列网格常驻（index.vue），不点猫也能直接下指令
+       各处的差异（内边距 / 阴影 / 是否逐项登场 / 一列还是两列）用 variant 区分，改菜单样式只改这一处。 -->
   <div class="pam" :class="'pam-' + variant">
     <button
       v-for="(m, i) in items"
       :key="m.act"
       type="button"
-      :class="{ 'is-primary': m.tone === 'primary' }"
+      :class="{ 'is-primary': m.tone === 'primary', 'is-wide': m.span === 2 }"
       :style="{ '--i': i }"
       @click.stop="$emit('select', m.act)"
     >
@@ -23,7 +24,7 @@
 //   tone='primary' 用来突出低频但重要的项（2D 的「请教我」）
 defineProps({
   items: { type: Array, required: true },
-  variant: { type: String, default: '2d' }, // '2d' | '3d'
+  variant: { type: String, default: '2d' }, // '2d' 贴在猫头顶 | '3d' 贴 3D 猫头 | 'nav' 侧栏两列常驻
 })
 defineEmits(['select'])
 </script>
@@ -94,5 +95,52 @@ defineEmits(['select'])
 
 .pam button.is-primary:hover {
   background: #ffe7c9;
+}
+
+/* ---- 侧栏常驻版（variant="nav"） ----
+   侧栏本身是淡蓝白底，这里不套米色面板（会像贴了块膏药），
+   按钮直接排成两列 —— 「两个占一行」，窄侧栏里也能一眼扫完。
+   颜色跟左边的导航项是同一套（淡蓝底 / 蓝字 / 悬停加深）。 */
+.pam-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pam-nav button {
+  padding: 7px 4px;
+  border-radius: 9px;
+  background: #f4f7fb;
+  color: #5f6b7a;
+  font-size: 12.5px;
+  line-height: 1.3;
+  letter-spacing: 0.5px;
+  /* 侧栏被拉窄时「找小橘聊天」折两行也比溢出好 */
+  white-space: normal;
+}
+
+.pam-nav button:hover {
+  background: #e8f1fd;
+  color: #3d7bfd;
+}
+
+.pam-nav button.is-primary {
+  background: #eef4ff;
+  color: #3b6fd4;
+  font-weight: 600;
+}
+
+.pam-nav button.is-primary:hover {
+  background: #e0ecff;
+}
+
+/* 铺满整行（「取消动作」这种低频项，单独占一行更清楚） */
+.pam-nav button.is-wide {
+  grid-column: 1 / -1;
 }
 </style>

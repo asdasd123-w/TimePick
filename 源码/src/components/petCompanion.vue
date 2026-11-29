@@ -17,7 +17,7 @@
     <div v-if="say" class="pet-say">{{ say }}</div>
     <div v-if="thought" class="pet-thought">{{ thought }}</div>
     <!-- 菜单本体是公共组件（3D 房间那只猫用的是同一个），这里只管位置和点完干什么 -->
-    <PetActionMenu v-if="menu" class="pet-menu" :items="PET_MENU" @select="onMenuSelect" />
+    <PetActionMenu v-if="menu" class="pet-menu" :items="PET_ACTIONS" @select="onMenuSelect" />
     <!-- 点击粒子特效 -->
     <span v-for="p in parts" :key="p.id" class="pet-part" :style="p.style">{{ p.ch }}</span>
     <!-- 外层固定占位盒, 内层按帧精确裁切, 避免露出相邻行; key 变化重播挤压动画 -->
@@ -57,20 +57,10 @@ import { useSpacePrefsStore } from '@/stores/spacePrefs'
 import { GUIDE_TEXT, useGuideStore } from '@/stores/guide'
 // 菜单面板：2D 小猫和 3D 房间里那只共用同一个组件，样式只维护一份
 import PetActionMenu from './petActionMenu.vue'
+// 动作清单也共用一份：侧栏「小猫互动」面板用同一份数据
+import { PET_ACTIONS, PET_ACT_EVENT } from '@/data/petActions'
 
 // 点小猫弹出的菜单项。动作名只在这里出现一次，点了干什么见下面的 onMenuSelect
-const PET_MENU = [
-  { act: 'pat', label: '摸摸头' },
-  { act: 'wave', label: '打招呼' },
-  { act: 'gaze', label: '望望天' },
-  { act: 'hug', label: '要抱抱' },
-  { act: 'chat', label: '找小橘聊天' },
-  // 想再听一遍引导: 从「写第一篇日记」重头走一遍（低频但重要，颜色单独拎出来）
-  { act: 'teach', label: '请教我', tone: 'primary' },
-  { act: 'stop', label: '取消动作' },
-]
-
-/** 菜单项 → 既有动作函数。没登记的动作直接忽略，不会抛错。 */
 function onMenuSelect(act) {
   const run = {
     pat: doPat,
@@ -82,6 +72,13 @@ function onMenuSelect(act) {
     stop: doStop,
   }[act]
   if (run) run()
+}
+
+// 侧栏的「小猫互动」按钮走 window 事件：侧栏是布局层(index.vue)，
+// 和这里没有父子关系，拿不到 doPat 这些函数，只能靠事件传话。
+function onPetActRequest(e) {
+  const act = e && e.detail && e.detail.act
+  if (act) onMenuSelect(act)
 }
 
 const companion = useCompanionStore()
@@ -951,6 +948,8 @@ onMounted(() => {
   window.addEventListener('dblclick', onDbl)
   window.addEventListener('pointerdown', onGlobalDown)
   document.addEventListener('visibilitychange', onVisibility)
+  // 侧栏「小猫互动」面板：按钮点了就让它做动作，不用先找到猫再点它
+  window.addEventListener(PET_ACT_EVENT, onPetActRequest)
   // 开发环境调试钩子: 便于手动触发动作/游走验证
   if (import.meta.env.DEV) {
     window.__pet = {
@@ -971,6 +970,7 @@ onMounted(() => {
 onUnmounted(() => {
   stopLoop()
   window.removeEventListener('resize', onResize)
+  window.removeEventListener(PET_ACT_EVENT, onPetActRequest)
   clearTimeout(guideTimer)
   clearTimeout(sayTimer)
   clearTimeout(thoughtTimer)

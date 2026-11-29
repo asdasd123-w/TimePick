@@ -122,6 +122,19 @@
         </button>
       </nav>
 
+      <!-- 小猫互动：不用先找到猫、点它，在导航栏里直接下指令。
+           按钮面板和「点猫弹出的菜单」是同一个组件（petActionMenu.vue 的 variant="nav"），
+           这里只把它排成两列（一行两个）；动作通过 window 事件交给全局常驻的
+           PetCompanion 执行 —— 侧栏是布局层，拿不到页面里的 doPat 那些函数。
+           收起成图标栏 / 手机图标栏时整块隐藏（56~68px 宽放不下两列按钮）。 -->
+      <div class="side-pet">
+        <p class="side-pet-head">
+          <PetSprite :height="26" />
+          <span>小猫互动</span>
+        </p>
+        <PetActionMenu variant="nav" :items="PET_ACTIONS" @select="requestPetAction" />
+      </div>
+
       <!-- 左下角账号区 = 个人中心的唯一入口(导航栏里那一项已移除) -->
       <div class="side-user" title="个人中心" @click="go('profile')">
         <span class="avatar">
@@ -246,6 +259,10 @@ import { cloudApi } from '@/api/cloud'
 import { avatarOf } from '@/data/avatar'
 import AiCompanion from './aiCompanion.vue'
 import PetCompanion from './petCompanion.vue'
+// 侧栏的「小猫互动」：按钮面板 / 小猫小头像 / 动作清单都是共用的那一份
+import PetActionMenu from './petActionMenu.vue'
+import PetSprite from './petSprite.vue'
+import { PET_ACTIONS, requestPetAction } from '@/data/petActions'
 
 const emit = defineEmits(['back'])
 
@@ -715,6 +732,35 @@ function executeConfirm() {
   font-weight: 600;
 }
 
+/* ---- 侧栏的「小猫互动」 ----
+   沉在导航下方、账号区上方（margin-top:auto 把中间的空白吃掉），
+   像一块常驻的小挂件；账号区紧跟其后（覆盖掉它自己的 margin-top:auto）。 */
+.side-pet {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid #eef0f4;
+}
+
+.side-pet + .side-user {
+  margin-top: 16px;
+}
+
+.side-pet-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding-left: 2px;
+  font-size: 12.5px;
+  letter-spacing: 1px;
+  color: #97a1ad;
+}
+
+/* 收起态 / 手机图标栏：整块收起，两列按钮在 56~68px 里没法看 */
+.index-side.folded .side-pet {
+  display: none;
+}
+
 /* 右上角私信铃铛(原先挂在左侧导航里, 现移到右上角) */
 .idx-bell {
   /* 下移避开首页右上角的「相伴第 X 天」徽标(原 22px 与其重叠) */
@@ -1120,6 +1166,10 @@ function executeConfirm() {
     bottom: calc(78px + env(safe-area-inset-bottom));
     width: 44px;
     height: 44px;
+  }
+
+  .side-pet {
+    display: none;
   }
 
   .side-user {
