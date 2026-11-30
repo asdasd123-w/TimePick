@@ -122,15 +122,22 @@
         </button>
       </nav>
 
-      <!-- 小猫互动：不用先找到猫、点它，在导航栏里直接下指令。
+      <!-- 宠物互动：不用先找到猫、点它，在导航栏里直接下指令。
            按钮面板和「点猫弹出的菜单」是同一个组件（petActionMenu.vue 的 variant="nav"），
            这里只把它排成两列（一行两个）；动作通过 window 事件交给全局常驻的
            PetCompanion 执行 —— 侧栏是布局层，拿不到页面里的 doPat 那些函数。
-           收起成图标栏 / 手机图标栏时整块隐藏（56~68px 宽放不下两列按钮）。 -->
-      <div class="side-pet">
+           ★ v-if 跟 PetCompanion 的挂载条件一致：用户在个人中心关掉宠物后，
+             那边的监听随组件卸载一起没了，面板还留着就是一排点了没反应的按钮。
+           收起成图标栏 / 手机图标栏 / 矮视口时整块隐藏。 -->
+      <div
+        v-if="companion.petEnabled"
+        class="side-pet"
+        role="group"
+        aria-label="宠物互动"
+      >
         <p class="side-pet-head">
           <PetSprite :height="26" />
-          <span>小猫互动</span>
+          <span>宠物互动</span>
         </p>
         <PetActionMenu variant="nav" :items="PET_ACTIONS" @select="requestPetAction" />
       </div>
@@ -739,6 +746,9 @@ function executeConfirm() {
   margin-top: auto;
   padding-top: 14px;
   border-top: 1px solid #eef0f4;
+  /* 面板宽度随侧栏浮动（15%），窄的时候按钮要改单列 —— 交给容器查询，
+     免得为一堆中间宽度写媒体查询（断点见 petActionMenu.vue 的 @container）。 */
+  container-type: inline-size;
 }
 
 .side-pet + .side-user {
@@ -759,6 +769,23 @@ function executeConfirm() {
 /* 收起态 / 手机图标栏：整块收起，两列按钮在 56~68px 里没法看 */
 .index-side.folded .side-pet {
   display: none;
+}
+
+/* 展开态允许纵向滚动：矮屏（含手机横屏 844×390 这种命不中手机断点的情况）
+   内容会超出可视区，不滚就永远够不到账号区。实测 844×390 时内容 783px / 可视区 390px。
+   ★ 只对展开态生效：收起态那 68px 图标列放得下，一旦有 overflow，
+     悬停气泡（画在列右侧外面）就会被裁掉。横向 hidden 是防窄侧栏出现横向滚动条。 */
+.index-side:not(.folded) {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+/* 再矮一点：互动面板先让位给导航和账号，别挤成一条缝 */
+@media (max-height: 640px) {
+  .side-pet {
+    display: none;
+  }
 }
 
 /* 右上角私信铃铛(原先挂在左侧导航里, 现移到右上角) */

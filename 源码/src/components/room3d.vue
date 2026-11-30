@@ -176,7 +176,7 @@
       <PetActionMenu
         class="cat-menu"
         variant="3d"
-        :items="CAT_MENU"
+        :items="CAT_MENU_index"
         @select="catAction"
       />
       <span class="cat-fx" aria-hidden="true">
@@ -273,18 +273,20 @@
     <div
       v-if="built && !booting && !companion.showAi && !detail"
       class="room-pet"
+      role="group"
+      aria-label="宠物互动"
       @pointerdown.stop
     >
       <p class="rp-head">
         <PetSprite :height="24" />
-        <span>小猫互动</span>
+        <span>宠物互动</span>
       </p>
       <div class="rp-grid">
         <button
           v-for="m in CAT_MENU"
           :key="m.act"
           type="button"
-          :class="{ 'rp-wide': m.act === 'stop' }"
+          :class="{ 'rp-wide': m.span === 2 }"
           @click="catAction(m.act)"
         >
           {{ m.label }}
@@ -765,6 +767,11 @@ function jumpToItem(id) {
 // 菜单只留三项：摸摸头 / 打招呼 / 望望天 / 要抱抱 已按需求删掉，
 // 宠物名字标签也一并去掉了（3D 这边不再显示名字）。
 const CAT_MENU = [
+  { act: 'chat', label: '找小橘聊天' },
+  { act: 'find', label: '找找内容' },
+  
+]
+const CAT_MENU_index = [
   { act: 'chat', label: '找小橘聊天' },
   { act: 'find', label: '找找内容' },
   { act: 'stop', label: '取消动作' },
@@ -1694,6 +1701,13 @@ onUnmounted(() => {
 .rp-grid button:hover {
   background: #f6ddc6;
   transform: translateY(-1px);
+}
+
+/* 键盘用户：默认焦点环压在亮色画面上几乎看不见 */
+.rp-grid button:focus-visible {
+  outline: 2px solid #fff3d6;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(122, 74, 42, 0.45);
 }
 
 .rp-grid button.rp-wide {

@@ -74,11 +74,25 @@ function onMenuSelect(act) {
   if (run) run()
 }
 
-// 侧栏的「小猫互动」按钮走 window 事件：侧栏是布局层(index.vue)，
+// 侧栏的「宠物互动」按钮走 window 事件：侧栏是布局层(index.vue)，
 // 和这里没有父子关系，拿不到 doPat 这些函数，只能靠事件传话。
+// ★ detail.handled 回写给调用方：宠物被关掉时本组件已卸载、没人监听，
+//   侧栏靠这个返回值判断"点了白点"（目前只用于自检/以后加提示）。
 function onPetActRequest(e) {
-  const act = e && e.detail && e.detail.act
-  if (act) onMenuSelect(act)
+  const d = e && e.detail
+  if (!d || !d.act) return
+  d.handled = true
+  // 从侧栏点的：猫可能被拖到边角、或者正被别的东西挡在外面，
+  // 动作播了却看不见，等于没反应 —— 先把它拉回可视区再播。
+  if (d.source === 'nav') {
+    const cx = pos.x + BOX_W.value / 2
+    const cy = pos.y + BOX_H.value / 2
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) {
+      clampPos()
+      applyTransform()
+    }
+  }
+  onMenuSelect(d.act)
 }
 
 const companion = useCompanionStore()
