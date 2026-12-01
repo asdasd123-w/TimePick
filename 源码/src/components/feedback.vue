@@ -110,6 +110,14 @@
         </div>
       </div>
     </div>
+
+    <!-- 页内轻提示：提交 / 删除 / 回复三种动作共用一条，2.6 秒自散。
+         原来失败走的是浏览器 alert（样式和站点完全不搭，手机上还会被拦），这里统一收掉。 -->
+    <transition name="fb-tip">
+      <div v-if="tipMsg" class="fb-tip" :class="tipTone" role="status" aria-live="polite">
+        {{ tipMsg }}
+      </div>
+    </transition>
   </div>
 </template>
 
@@ -143,6 +151,19 @@ const history = ref([])
 const loading = ref(false)
 const showConfirm = ref(false)
 const pendingRemoveId = ref(null)
+
+// 页内轻提示：三个动作统一走它，不再用 alert
+const tipMsg = ref('')
+const tipTone = ref('ok')
+let tipTimer = null
+function tip(text, tone = 'ok') {
+  tipMsg.value = text
+  tipTone.value = tone
+  clearTimeout(tipTimer)
+  tipTimer = setTimeout(() => {
+    tipMsg.value = ''
+  }, 2600)
+}
 let okTimer = null
 
 function typeText(t) { return TYPE_MAP[t] || '其他' }
@@ -179,9 +200,10 @@ async function submit() {
     okMsg.value = '反馈已收到, 谢谢你!'
     clearTimeout(okTimer)
     okTimer = setTimeout(() => { okMsg.value = '' }, 2400)
+    tip('反馈已收到，谢谢你！')
     await loadHistory()
   } catch (e) {
-    alert(e.message || '提交失败')
+    tip(e.message || '提交失败，稍后再试', 'err')
   }
 }
 
@@ -194,9 +216,10 @@ async function executeRemove() {
   if (!pendingRemoveId.value) return
   try {
     await cloudApi.removeFeedback({ id: pendingRemoveId.value })
+    tip('已删除这条反馈')
     await loadHistory()
   } catch (e) {
-    alert(e.message || '删除失败')
+    tip(e.message || '删除失败，稍后再试', 'err')
   } finally {
     showConfirm.value = false
     pendingRemoveId.value = null
@@ -209,10 +232,11 @@ async function submitUserReply(h) {
   try {
     await cloudApi.replyFeedback({ id: h.id, content: text })
     h._userReply = ''
+    tip('回复已发送')
     // 重新加载以获取最新数据
     await loadHistory()
   } catch (e) {
-    alert(e.message || '回复失败')
+    tip(e.message || '回复失败，稍后再试', 'err')
   }
 }
 
@@ -664,6 +688,37 @@ onMounted(() => { loadHistory() })
 
 .fb-confirm-btn.confirm:hover {
   background: #e0705a;
+}
+
+/* 页内轻提示：底部居中浮一条，不占布局、不挡操作 */
+.fb-tip {
+  position: fixed;
+  left: 50%;
+  bottom: 34px;
+  z-index: 60;
+  transform: translateX(-50%);
+  max-width: min(86vw, 420px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(72, 52, 36, 0.92);
+  color: #fff8ee;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  box-shadow: 0 6px 20px rgba(60, 40, 20, 0.24);
+  pointer-events: none;
+}
+.fb-tip.err {
+  background: rgba(150, 56, 46, 0.94);
+}
+.fb-tip-enter-active,
+.fb-tip-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.fb-tip-enter-from,
+.fb-tip-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(6px);
 }
 
 /* ============================================================================

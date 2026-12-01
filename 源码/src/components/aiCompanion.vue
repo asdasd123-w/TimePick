@@ -86,6 +86,31 @@
       </div>
     </div>
 
+    <!-- 权限常驻说明：用户关了「允许小橘读记忆」，小橘就只能聊当下。
+         这句不说清楚，用户只会觉得"它怎么什么都不记得了"。 -->
+    <div v-if="auth.isLogin && !aiPerms.read" class="ai-savenote warn">
+      <span class="sv-dot" aria-hidden="true"></span>
+      <span class="sv-text">「允许小橘读记忆」现在是关的，它只能陪你聊当下。</span>
+      <button type="button" class="sv-act" @click="goPrivacy">去开启</button>
+    </div>
+
+    <!-- 自动保存的常驻状态：放在起手式上方、输入栏这一整块里。
+         为什么常驻：这条信息回答的是「刚才那段到底存没存进记忆库」，
+         做成气泡会跟着聊天记录滚走，用户想确认时反而找不到。 -->
+    <div
+      v-if="saveNote"
+      class="ai-savenote"
+      :class="saveNote.tone"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="sv-dot" aria-hidden="true"></span>
+      <span class="sv-text">{{ saveNote.text }}</span>
+      <button v-if="saveNote.id" type="button" class="sv-act" @click="openSaved">去看看</button>
+      <button v-else-if="saveNote.retry" type="button" class="sv-act" @click="retrySave">重试</button>
+      <button type="button" class="sv-x" aria-label="知道了" @click="saveNote = null">×</button>
+    </div>
+
     <!-- 四句起手式常驻在输入栏上方（原来只在空会话时出现，聊过一轮就消失）。
          常驻之后「不知道能问什么」随时有答案：记录 / 倾诉 / 检索 / 提醒四种能力
          各给一句现成的话，点一下直接当用户消息发出去。 -->
@@ -155,6 +180,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { chatWithDeepSeek, deepSeekReady, refreshAiStatus } from '@/api/deepseek'
 import { beaconCall, cloudApi } from '@/api/cloud'
 import { useMemoriesStore } from '@/stores/memories'
@@ -276,6 +302,9 @@ async function loadHistory() {
     }))
     // seq 必须比历史里的最大 id 还大, 否则新消息会和老消息撞 key
     seq = messages.value.reduce((m, x) => Math.max(m, x.id), 0)
+    // ★ 历史里的话都不算「这次要记的」。不设这一句，每次重新打开面板
+    //   rememberedSeq 都是 0，点收起会把最近十几句历史再写一条日记（重复入库）。
+    rememberedSeq = seq
   } catch (e) {
     console.error('加载 AI 聊天记录失败:', e.message)
   }
@@ -288,6 +317,9 @@ async function resetForUser(uid) {
   convId.value = 0
   messages.value = []
   seq = 0
+  rememberedSeq = 0
+  saveNote.value = null
+  lastSavedId = 0
   if (uid) {
     await ensureConversation()
     await loadHistory()
@@ -306,6 +338,13 @@ async function resetForUser(uid) {
 const badge = useBadgeStore()
 const diaryAsk = ref(null) // 上次没记完的对话
 const diaryBusy = ref(false)
+// 常驻在输入栏上方的一条状态：最近一次自动保存的结果。
+// 为什么不做成气泡：气泡会跟着聊天滚走，而"这条到底存没存进记忆库"是用户要反复确认的事。
+const saveNote = ref(null)
+// 最近一次真正写进记忆库的那条 id，用于「去看看」跳转
+let lastSavedId = 0
+// 上一次写入完成的时刻：用来挡掉「同一段对话被连按两次保存」的重复请求
+let lastSavedAt = 0
 // 已经写成日记到第几条：之后的对话才算「新的、还没记的」，
 // 否则每次收起都会把整段历史重新写一遍。
 let rememberedSeq = 0
@@ -325,14 +364,55 @@ function worthRemembering(turns) {
   return said.length >= 1 && chars >= 12
 }
 
-async function writeDiary(turns) {
+// 用户明确说「存进记忆库」的几种说法。
+// ★ 这里必须真的落库：之前只把这句话转给模型，模型顺着回一句"已经帮你收进记忆库啦"，
+//   而库里根本没有 —— 用户回头翻记忆库找不到（2026-12-01 用户截图反馈的漏记就是这个）。
+//   命中后先让模型正常回话，紧接着由前端真的调一次写日记，结果用状态条如实告诉用户。
+const SAVE_INTENT =
+  /(添加|加|存|放|收|记|写)[^。！？]{0,4}(记忆库|日记本|我的记忆)|帮我(记|写|生成)[^。！？]{0,10}(记忆|日记)|生成(这个|这段|这一)(记忆|日记)|保存(这段|这一|刚才)|收进记忆库/
+
+// 交给「整理成日记」之前，先去掉指令本身和模型那句短确认。
+// 它们不是日记的内容，留着会把真正的叙述挤掉，模型反而判"不够成文"。
+function stripCommandTurns(turns) {
+  const out = turns.filter((t) => !(t.role === 'user' && SAVE_INTENT.test(t.content)))
+  while (out.length && out[out.length - 1].role === 'assistant' && out[out.length - 1].content.length < 26) {
+    out.pop()
+  }
+  return out
+}
+
+async function writeDiary(turns, opts = {}) {
   if (diaryBusy.value || !Array.isArray(turns) || !turns.length) return null
+  // ★ 把「把这段记忆添加到记忆库」这类指令句剔掉再交给模型。
+  //   不剔的话，这段对话里真正的内容被一句指令盖住，模型会判「还不太像一天的经过」
+  //   直接 skip —— 用户明明说了完整的一件事，却被告知"多讲两句"（实测复现）。
+  const list = stripCommandTurns(turns)
+  if (!list.length) {
+    if (opts.force) {
+      saveNote.value = { tone: 'warn', text: '还没什么可记的，先说两句今天的事吧。' }
+    }
+    return null
+  }
+  // force：用户明确说了「存进记忆库」，就算只有半句话也该记，不再套字数门槛
+  if (!opts.force && !worthRemembering(list)) return null
   diaryBusy.value = true
   try {
-    const draft = await cloudApi.aiDiaryDraft({ messages: turns })
+    const draft = await cloudApi.aiDiaryDraft({ messages: list })
     if (!draft || draft.skip) {
-      push({ role: 'ai', text: '这几句还不太像一天的经过，你要是愿意多讲两句，我就帮你记下来。' })
+      // 刚写过又来说一次「存进记忆库」：保持 ok 状态，不要用一句「还不够成文」把成功覆盖掉
+      if (opts.force && lastSavedId && Date.now() - lastSavedAt < 60_000) return null
+      if (opts.force) {
+        saveNote.value = { tone: 'warn', text: '这几句还不太像一天的经过，多讲两句我就帮你记下来。' }
+      } else {
+        push({ role: 'ai', text: '这几句还不太像一天的经过，你要是愿意多讲两句，我就帮你记下来。' })
+      }
       return null
+    }
+    // 岛屿列表可能还没拉过（用户直接在广场/反馈页喊小橘聊天时）。
+    // 不补这一次加载，first 就是 undefined，每条日记都会新建一座「小橘的日记」岛，
+    // 用户的记忆被拆成十几座孤岛 —— 这是实测出来的（2026-12-01）。
+    if (!memoriesStore.islands?.length) {
+      await memoriesStore.loadIslands().catch(() => {})
     }
     const first = memoriesStore.islands?.[0]
     const data = {
@@ -342,22 +422,74 @@ async function writeDiary(turns) {
       from_ai: 1,
     }
     // 优先放进用户已有的岛；一个岛都没有就先建「小橘的日记」
-    if (first?.space_id || first?.id) data.space_id = first.space_id || first.id
+    if (first?.id) data.space_id = first.id
     else data.space = '小橘的日记'
     const item = await memoriesStore.addEntry(data, { cover: true })
     rememberedSeq = seq
+    lastSavedId = item?.id || 0
+    lastSavedAt = Date.now()
     badge.refresh()
-    push({
-      role: 'ai',
-      text: `我把刚才聊的记成一篇日记了${draft.title ? `，叫《${draft.title}》` : ''}。想改的话，去记忆库点开那篇就能改。`,
-    })
+    // 常驻状态条：不管走哪条路径（收起 / 关网页后补记 / 直接说"存进记忆库"）都更新，
+    // 用户随时能看到"刚才那段到底存哪儿了、叫什么名字"。
+    saveNote.value = {
+      tone: 'ok',
+      text: `已记成《${draft.title || '一段新记忆'}》，在记忆库里可以改。`,
+      id: lastSavedId,
+    }
+    if (!opts.quiet) {
+      push({
+        role: 'ai',
+        text: `我把刚才聊的记成一篇日记了${draft.title ? `，叫《${draft.title}》` : ''}。想改的话，去记忆库点开那篇就能改。`,
+      })
+    }
     return item
   } catch {
-    // 写失败不弹错误：先留着对话，下次登录再问（关网页时也会自动存一份）
+    // 写失败：以前是完全静默，用户以为记上了。现在留一条可重试的状态条。
+    saveNote.value = { tone: 'err', text: '这次没记上，点右边重试一次。', retry: true }
     return null
   } finally {
     diaryBusy.value = false
   }
+}
+
+// 用户明确要求「存进记忆库」时立即走一遍真实写入。
+// turns 由 send() 传进来：只要「到用户这句话为止」的内容，别把模型那句「我这就帮你整理」写进日记。
+async function saveChatNow(turns) {
+  const list = Array.isArray(turns) ? turns : newerTurns()
+  if (!list.length) {
+    saveNote.value = {
+      tone: 'warn',
+      text: lastSavedId ? '这段已经记过了，去记忆库看看？' : '还没什么可记的，先说两句今天的事吧。',
+      id: lastSavedId || 0,
+    }
+    return
+  }
+  // 刚写完又来一次（连按两句「存进记忆库」）：直接跳过，别把刚亮起来的 ok 又改成别的
+  if (Date.now() - lastSavedAt < 8000) return
+  saveNote.value = { tone: 'busy', text: '正在整理成一篇日记…' }
+  await writeDiary(list, { force: true, quiet: true })
+}
+
+const router = useRouter()
+
+// 状态条上的「去看看」：收起面板并直接打开刚写好的那条记忆
+function openSaved() {
+  const id = saveNote.value?.id
+  if (!id) return
+  emit('close')
+  router.push({ name: 'memory', query: { edit: String(id) } })
+}
+
+// 写失败时的手动重试：对话还在（rememberedSeq 没前进），重新走一次就行
+function retrySave() {
+  saveNote.value = null
+  void saveChatNow()
+}
+
+// 权限提示上的「去开启」：收起面板，直接把人送到隐私设置
+function goPrivacy() {
+  emit('close')
+  router.push({ name: 'privacy' })
 }
 
 // 收起 = 「写下来并提醒」：先关面板，再后台写，写好了推一条消息（会持久化，下次打开还在）
@@ -505,7 +637,13 @@ function buildSystemPrompt() {
 ★ 你说的话会被语音念出来，所以必须像"聊天"而不是"写文章"：
 - 每次回答控制在 2~3 句、60 字以内，先接住对方的话；
 - 不要分点、不要列表、不要 markdown、不要标题，就是一口气说出来的口语；
-- 想展开的内容留个话头问一句"要不要听听"，用户想听再接着说。`
+- 想展开的内容留个话头问一句"要不要听听"，用户想听再接着说。
+
+★ 你没有直接写入记忆库的权限，真正的保存由系统在你回复之后完成。
+当用户说"添加到记忆库 / 帮我记下来 / 生成这个记忆 / 保存这段"时：
+- 禁止回答"已经存好 / 已经收进记忆库 / 已经帮你记下来了"这类**没发生**的结论；
+- 只说一句"好，我这就帮你整理成一篇"，具体结果由系统紧接着告诉用户；
+- 也不要自己编标题（"标题就叫…"），标题由系统生成后再展示。`
 
   if (!aiPerms.value.cross) {
     prompt += `
@@ -551,6 +689,9 @@ async function send(preset) {
   stopSpeak()
   draft.value = ''
   push({ role: 'user', text })
+  // 这句话是不是在要求「存进记忆库」：截到用户这句为止，先记下来留给真实落库用
+  const wantSave = SAVE_INTENT.test(text)
+  const saveTurns = wantSave ? newerTurns() : null
   await scrollEnd()
   thinking.value = true
   await scrollEnd()
@@ -578,6 +719,9 @@ async function send(preset) {
     push({ role: 'ai', text: reply })
     // 说完就念（不 await：合成本身要 1~2 秒，不该卡住"正在想…"的收尾）
     speak(reply)
+    // ★ 用户要"存进记忆库"：真的落库，不靠模型嘴上说。
+    //   不 await，面板继续可用；结果由输入栏上方那条常驻状态显示。
+    if (wantSave) void saveChatNow(saveTurns)
   } catch {
     push({ role: 'ai', text: '小橘打了个小盹, 连接中断了, 再试一次好吗?' })
   } finally {
@@ -1314,6 +1458,103 @@ watch(
 
 .ai-starters {
   padding: 0 10px 8px;
+}
+
+/* 自动保存的常驻状态条：夹在起手式和输入框之间，一直看得见。
+   三种色调 —— ok（已存）/ busy（整理中）/ warn・err（需要用户动一下）。 */
+.ai-savenote {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 10px 8px;
+  padding: 7px 9px 7px 10px;
+  border: 1px solid #eddfc9;
+  border-radius: 11px;
+  background: #fdf6ea;
+  color: #7a5c3e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ai-savenote .sv-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c9a87c;
+}
+.ai-savenote.ok {
+  border-color: #cfe3cb;
+  background: #f2f8ef;
+  color: #4d6b45;
+}
+.ai-savenote.ok .sv-dot {
+  background: #6aa85c;
+}
+.ai-savenote.busy {
+  border-color: #f2ddb9;
+  background: #fdf4e3;
+  color: #8a6a3a;
+}
+.ai-savenote.busy .sv-dot {
+  background: #e0a848;
+  animation: sv-blink 1s ease-in-out infinite;
+}
+.ai-savenote.warn {
+  border-color: #f0dcc2;
+  background: #fdf6ea;
+  color: #8a6a45;
+}
+.ai-savenote.err {
+  border-color: #f3cdc7;
+  background: #fdf1ef;
+  color: #9a4b42;
+}
+.ai-savenote.err .sv-dot {
+  background: #d95c50;
+}
+.ai-savenote .sv-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ai-savenote .sv-act {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.ai-savenote .sv-act:hover {
+  opacity: 1;
+}
+.ai-savenote .sv-x {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 18px;
+  cursor: pointer;
+  opacity: 0.5;
+}
+.ai-savenote .sv-x:hover {
+  opacity: 0.9;
+}
+@keyframes sv-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
 }
 
 /* 2×2 网格而不是 flex-wrap：四条长短不一，wrap 会排成 3+1，看着像漏了一个 */

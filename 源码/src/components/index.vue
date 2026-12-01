@@ -354,6 +354,19 @@ watch(
   { immediate: true },
 )
 
+// 停在某个页面时又来了新的计数（最典型：在记忆库页跟小橘聊完，它刚写完一条记忆，
+// 红点亮起来 —— 但用户人就在这儿，列表已经多出这条卡片了）。
+// 这时不补一条「自清」，红点会一直挂着，点当前页也不会消失，违反「查看后高亮消失」。
+watch(
+  () => badge.counts,
+  (c) => {
+    const key = BADGE_OF_ROUTE[activeName.value]
+    if (!key) return
+    if (Number(c?.[key]) > 0 && document.visibilityState === 'visible') void badge.clear(key)
+  },
+  { deep: true },
+)
+
 // 左下角显示的昵称: 与个人中心同源(都读 auth.user), 在个人中心改完会立刻跟着变
 const displayName = computed(
   () => auth.user?.nickname || auth.user?.username || '小拾光',
@@ -765,20 +778,20 @@ function executeConfirm() {
   position: relative;
 }
 
-/* 子组件里的 .nav-badge 没有本组件的 data-v 属性，必须用 :deep 才选得中 */
+/* 子组件里的 .nav-badge 没有本组件的 data-v 属性，必须用 :deep 才选得中。
+   ★ 收起态也要能读出「几条」：原来压成 8px 的纯圆点，数字被 font-size:0 藏掉了，
+     用户只能看到"有红点"却不知道有几条。现在缩成一个带数字的小胶囊。 */
 .index-side.folded :deep(.nav-badge) {
   position: absolute;
-  top: 7px;
-  right: 8px;
+  top: 3px;
+  right: 3px;
   margin: 0;
-  min-width: 8px;
-  width: 8px;
-  height: 8px;
-  padding: 0;
-  border-radius: 50%;
-  font-size: 0;
-  line-height: 0;
-  overflow: hidden;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 9.5px;
+  line-height: 15px;
   box-shadow: 0 0 0 2px #fff;
 }
 

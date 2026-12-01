@@ -2236,12 +2236,21 @@ const handlers = {
     return item
   },
   'memory/item/create': async (p, uid) => {
+    // 这次会不会顺带建一座新岛：前端「添加记忆」可以填一个还不存在的岛名，
+    // 建岛动作藏在 ensureSpace 里，外面看不出来 —— 先探一下，好在建完后点亮
+    // 「我的记忆空间」的红点（用户要求：新增小岛要有高亮）。
+    const spaceName = p.space_name ? String(p.space_name).trim() : ''
+    const willCreateSpace =
+      !p.space_id &&
+      !!spaceName &&
+      !db.prepare('SELECT id FROM memory_space WHERE user_id = ? AND name = ?').get(uid, spaceName)
     const space = p.space_id
       ? mustSpaceOwner(p.space_id, uid)
       : p.space_name
         ? ensureSpace(uid, String(p.space_name).trim())
         : null
     if (!space) throw err('请指定所属空间')
+    if (willCreateSpace) bumpBadge(uid, 'island')
     // ★ 标题栏已经从弹窗里删掉了：现在是「内容必填，标题由 AI 按内容生成」。
     //   以前这里校验的是 title，前端不再提交 title 之后会直接卡死在"标题不能为空"，
     //   所以校验对象改成 content。
