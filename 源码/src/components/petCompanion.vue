@@ -264,8 +264,10 @@ function play(act) {
 // 数值是"适中"档的基准, 动效=高时 petFactor=0.55 会更活跃, 动效=低时 2.2 更懒。
 const AMBIENT_MIN = 9000
 const AMBIENT_RAND = 11000
-const WANDER_MIN = 9000
-const WANDER_RAND = 15000
+// 自主游走间隔：2026-12-01 用户要「移动得频繁一点」，基准从 9~24s 压到 4.5~13.5s，
+// 加上 startWander 里的随机加成后实际约 6~17s 一次，观感上猫一直在动。
+const WANDER_MIN = 4500
+const WANDER_RAND = 9000
 let ambientMs = (AMBIENT_MIN + Math.floor(Math.random() * AMBIENT_RAND)) * spacePrefs.petFactor
 let wanderMs = (WANDER_MIN + Math.floor(Math.random() * WANDER_RAND)) * spacePrefs.petFactor
 let walkDir = 1
@@ -304,7 +306,7 @@ function rollAmbient() {
 }
 
 function startWander() {
-  wanderMs = (WANDER_MIN + 4000 + Math.floor(Math.random() * (WANDER_RAND + 6000))) * spacePrefs.petFactor
+  wanderMs = (WANDER_MIN + 1500 + Math.floor(Math.random() * (WANDER_RAND + 4000))) * spacePrefs.petFactor
   // 靠边时朝内走
   const nearLeft = pos.x < window.innerWidth * 0.2
   const nearRight = pos.x > window.innerWidth * 0.8

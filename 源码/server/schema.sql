@@ -384,3 +384,25 @@ CREATE TABLE IF NOT EXISTS app_secret (
   v          TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+-- 未读红点：一种事件占一行，count 只增不减，用户看过就整行删掉。
+-- 存库的原因：「AI 在后台替你写了日记」「管理员回复了你的反馈」发生在用户离线时，
+-- 下次登录必须还能看到，放前端内存会丢。
+CREATE TABLE IF NOT EXISTS badge (
+  user_id    INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  key        TEXT    NOT NULL,
+  count      INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, key)
+);
+
+-- 聊天转日记的暂存：用户直接关掉网页时先存下来，下次登录再问要不要生成。
+-- 每人最多留一份（save 时先删后插），攒多份只会让下次登录连着弹好几次。
+CREATE TABLE IF NOT EXISTS diary_pending (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  payload    TEXT    NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_diary_pending_user ON diary_pending (user_id);

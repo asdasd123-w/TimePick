@@ -45,6 +45,7 @@
             <path d="m5 17 4.5-4.5 3 3L16 12l3 3" />
           </svg>
           我的记忆空间
+          <NavBadge :count="badge.of('island')" />
         </button>
 
         <button
@@ -60,6 +61,7 @@
             <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
           </svg>
           记忆库
+          <NavBadge :count="badge.of('memory')" />
         </button>
 
         <button
@@ -73,6 +75,7 @@
             <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
           </svg>
           拾光广场
+          <NavBadge :count="badge.of('square')" />
         </button>
 
         <button
@@ -103,6 +106,7 @@
             <path d="M12 8v4.5M12 15.5v.5" />
           </svg>
           问题反馈
+          <NavBadge :count="badge.of('feedback')" />
         </button>
 
         <!-- 个人中心不再占导航位: 入口统一收进左下角账号区(点头像/昵称即进) -->
@@ -119,6 +123,7 @@
             <path d="M12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2Z" />
           </svg>
           管理中心
+          <NavBadge :count="badge.of('feedback_admin')" />
         </button>
       </nav>
 
@@ -270,6 +275,9 @@ import PetCompanion from './petCompanion.vue'
 import PetActionMenu from './petActionMenu.vue'
 import PetSprite from './petSprite.vue'
 import { PET_ACTIONS, requestPetAction } from '@/data/petActions'
+// 导航项目右侧的未读数字（红点），数据在 stores/badges.js
+import NavBadge from './navBadge.vue'
+import { useBadgeStore } from '@/stores/badges'
 
 const emit = defineEmits(['back'])
 
@@ -328,6 +336,23 @@ watch(
 
 // 当前子路由名, 用于左侧导航高亮
 const activeName = computed(() => router.currentRoute.value.name)
+// 哪个页面该清掉哪个红点：进页面就算「看过了」，不用用户再点一次已有内容
+const badge = useBadgeStore()
+const BADGE_OF_ROUTE = {
+  space: 'island',
+  memory: 'memory',
+  square: 'square',
+  feedback: 'feedback',
+  admin: 'feedback_admin',
+}
+watch(
+  activeName,
+  (name) => {
+    const key = BADGE_OF_ROUTE[name]
+    if (key) void badge.clear(key)
+  },
+  { immediate: true },
+)
 
 // 左下角显示的昵称: 与个人中心同源(都读 auth.user), 在个人中心改完会立刻跟着变
 const displayName = computed(
@@ -522,6 +547,7 @@ function cleanup() {
 onUnmounted(() => {
   cleanup()
   stopDmPoll()
+  badge.stop()
   clearTimeout(toastTimer)
   window.removeEventListener('visibilitychange', onDmVisibility)
   window.removeEventListener('focus', onDmFocus)
@@ -539,6 +565,7 @@ function onDmFocus() {
 onMounted(() => {
   refreshDmUnread()
   startDmPoll()
+  if (auth.isLogin) badge.start()
   window.addEventListener('visibilitychange', onDmVisibility)
   window.addEventListener('focus', onDmFocus)
 })
@@ -558,10 +585,13 @@ watch(
   (on) => {
     if (on) {
       startDmPoll()
+      badge.start()
       return
     }
     // 退出登录后不该残留上一个人的未读提醒
     stopDmPoll()
+    badge.stop()
+    badge.counts = {}
     dmNotice.value = ''
     dmUnread.value = 0
     unreadIds.value = []
@@ -727,6 +757,29 @@ function executeConfirm() {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* 红点贴在导航项右端（.nav-badge 自带 margin-left:auto）；
+   收起成 68px 图标栏时只留一个小圆点，数字塞不进去。 */
+.nav-item {
+  position: relative;
+}
+
+/* 子组件里的 .nav-badge 没有本组件的 data-v 属性，必须用 :deep 才选得中 */
+.index-side.folded :deep(.nav-badge) {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  margin: 0;
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px #fff;
 }
 
 .nav-item:hover {

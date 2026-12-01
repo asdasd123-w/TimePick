@@ -83,6 +83,8 @@ function toPayload(e) {
     ai_cover: e.aiCover || '',
     ai_denied: e.aiDenied ? 1 : 0,
     is_public: e.is_public ? 1 : 0,
+    // 小橘代写的日记：服务端据此点亮「记忆库」的未读红点
+    from_ai: e.from_ai ? 1 : 0,
     media,
   }
 }

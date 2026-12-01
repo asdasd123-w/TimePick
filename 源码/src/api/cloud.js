@@ -13,6 +13,31 @@ export function setToken(next) {
   else localStorage.removeItem(TOKEN_KEY)
 }
 
+// 关掉网页时用：unload 阶段的普通 fetch 会被浏览器掐断，只有 sendBeacon /
+// keepalive 能把「这段对话先存着」带出去。走同源 /api 时不会触发预检，稳定可用。
+export function beaconCall(action, params = {}) {
+  const baseUrl = import.meta.env.VITE_CLOUD_API_BASE || 'http://localhost:8787/api'
+  const body = JSON.stringify({ action, params, token })
+  try {
+    if (navigator.sendBeacon) {
+      return navigator.sendBeacon(baseUrl, new Blob([body], { type: 'application/json' }))
+    }
+  } catch {
+    /* 落回 fetch */
+  }
+  try {
+    void fetch(baseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      keepalive: true,
+    })
+  } catch {
+    /* 尽力而为，失败就等下次聊天 */
+  }
+  return false
+}
+
 export async function call(action, params = {}) {
   const baseUrl = import.meta.env.VITE_CLOUD_API_BASE || 'http://localhost:8787/api'
   
@@ -118,6 +143,15 @@ export const cloudApi = {
   aiAsr: (p) => call('ai/asr', p),
   // 小猫说话：服务端合成 wav 并转存，回 /uploads/tts/xxx.wav（同一句只合成一次）
   aiTts: (p) => call('ai/tts', p),
+  // 聊天 → 日记：把对话整理成 { title, content }，落库仍走 createItem
+  aiDiaryDraft: (p) => call('ai/diary/draft', p),
+  // 关网页时只能 sendBeacon，先把对话存着，下次登录再问要不要写
+  saveDiaryPending: (p) => call('diary/pending/save', p),
+  listDiaryPending: () => call('diary/pending/list', {}),
+  dropDiaryPending: (p) => call('diary/pending/drop', p),
+  // 未读红点：{ feedback: 2, square: 5, ... }，看过调 clearBadge 清零
+  listBadges: () => call('badge/list', {}),
+  clearBadge: (key) => call('badge/clear', { key }),
   // 背景音乐: 预置四首打包在前端, 这里管理用户自传曲目
   listBgm: () => call('bgm/list'),
   uploadBgm: (p) => call('bgm/upload', p),

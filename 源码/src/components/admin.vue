@@ -286,6 +286,8 @@
                   >
                     删除
                   </button>
+
+                  <!--
                   <button
                     class="item-btn"
                     :class="chatAllowedOf(item) ? 'save' : 'del'"
@@ -322,7 +324,9 @@
                         : '总控禁止'
                     }}
                   </button>
-                </div>
+                -->
+                
+              </div>
               </div>
               <div v-if="!filteredUsers.length" class="panel-empty">暂无用户</div>
             </div>

@@ -465,6 +465,35 @@ function isAdmin(uid) {
   return u
 }
 
+// ---------------- 未读红点(badge) ----------------
+// 一种事件一行，count 只增不减；用户打开对应页面时整行删掉 =「看过即清零」。
+// 必须落库：「AI 在后台替你写了日记」「管理员回复了你的反馈」都发生在用户离线时。
+function bumpBadge(uid, key, n = 1) {
+  if (!uid) return
+  db.prepare(
+    `INSERT INTO badge (user_id, key, count, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+  ).run(uid, String(key), n, now())
+}
+
+function bumpBadgeAll(key, n = 1) {
+  const ts = now()
+  db.prepare(
+    `INSERT INTO badge (user_id, key, count, updated_at)
+     SELECT id, ?, ?, ? FROM user
+     ON CONFLICT(user_id, key) DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+  ).run(String(key), n, ts)
+}
+
+function bumpBadgeAdmins(key, n = 1) {
+  const ts = now()
+  db.prepare(
+    `INSERT INTO badge (user_id, key, count, updated_at)
+     SELECT id, ?, ?, ? FROM user WHERE role > 0
+     ON CONFLICT(user_id, key) DO UPDATE SET count = count + excluded.count, updated_at = excluded.updated_at`,
+  ).run(String(key), n, ts)
+}
+
 // ---------------- AI 使用总开关(管理中心「AI 使用」) ----------------
 // 总开关存 system_config; 用户级开关存 user.ai_chat / user.ai_image。
 // 级联规则: 开生图 -> 自动开自动回复; 开生视频 -> 自动开自动回复 + 生图;
@@ -2086,6 +2115,7 @@ const handlers = {
         now(),
         now()
       )
+    bumpBadge(uid, 'island')
     return getSpace(r.lastInsertRowid)
   },
   'memory/space/update': (p, uid) => {
@@ -2283,6 +2313,9 @@ const handlers = {
     } catch (e) {
       console.warn('[room/plan] 创建记忆后摆件生成失败(已忽略):', e.message)
     }
+    // from_ai: 小橘自己整理出来的日记 —— 给「记忆库」点亮红点，
+    // 否则用户根本不知道后台多了一篇，只能靠翻列表发现。
+    if (p.from_ai) bumpBadge(uid, 'memory')
     return item
   },
   'memory/item/update': async (p, uid) => {
@@ -2981,6 +3014,9 @@ const handlers = {
     const r = db
       .prepare('INSERT INTO feedback (user_id, type, content, contact, status, reply, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
       .run(uid, Number(p.type), p.content, p.contact || '', '', now(), now())
+    // 有新的反馈进来：给所有管理员点亮「管理中心」的红点，
+    // 不然反馈只能靠管理员自己想起来去翻列表。
+    bumpBadgeAdmins('feedback_admin')
     return db.prepare('SELECT * FROM feedback WHERE id = ?').get(r.lastInsertRowid)
   },
   'feedback/list': (_p, uid) =>
@@ -3039,7 +3075,10 @@ const handlers = {
     const vals = Object.values(patch)
     vals.push(p.id)
     db.prepare(`UPDATE feedback SET ${sets.join(', ')} WHERE id = ?`).run(...vals)
-    return db.prepare('SELECT * FROM feedback WHERE id = ?').get(p.id)
+    const fb = db.prepare('SELECT * FROM feedback WHERE id = ?').get(p.id)
+    // 管理员真的填了回复才提醒（只改状态不算），用户下次进站就看见有回音
+    if (fb && p.reply !== undefined && String(p.reply).trim()) bumpBadge(fb.user_id, 'feedback')
+    return fb
   },
   'admin/feedback/remove': (p) => {
     isAdmin(p._uid)
@@ -3300,6 +3339,7 @@ const handlers = {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(p.title, p.content, p.cover || '', Number(p.type) || 1, p.is_public === 0 ? 0 : 1, p.is_major === 1 || p.is_major === true ? 1 : 0, Number(p.sort) || 0, p.start_time || null, p.end_time || null, now(), now())
+    bumpBadgeAll('square')
     return db.prepare('SELECT * FROM activity WHERE id = ?').get(r.lastInsertRowid)
   },
   'admin/activity/update': (p) => {
@@ -3397,6 +3437,121 @@ const handlers = {
 
   // 通知管理
   // ★ 只回最近 10 条: 通知是「发一封多一条」的, 不限制的话广场顶部会被历史通知刷满。
+  // ---------- 未读红点 ----------
+  'badge/list': (_p, uid) => {
+    if (!uid) return {}
+    const rows = db.prepare('SELECT key, count FROM badge WHERE user_id = ? AND count > 0').all(uid)
+    const out = {}
+    for (const r of rows) out[r.key] = r.count
+    return out
+  },
+  'badge/clear': (p, uid) => {
+    if (!uid) return { ok: true }
+    const key = String(p.key || '').slice(0, 32)
+    if (!key) throw err('缺少 key')
+    db.prepare('DELETE FROM badge WHERE user_id = ? AND key = ?').run(uid, key)
+    return { ok: true }
+  },
+
+  // ---------- 聊天 → 日记 ----------
+  // 收起面板 / 下次登录时，把这段对话交给模型整理成一篇日记。
+  // 只返回「标题 + 正文」，落库仍走 memory/item/create —— 岛屿容量、AI 标题、
+  // 封面生成这些既有限制一条都不用重写。
+  'ai/diary/draft': async (p, uid, req) => {
+    guard(req, 'ai/diary/draft', 10, 60_000, '写日记太频繁了, 歇一会儿再试')
+    if (!uid) throw err('请先登录后再让小猫写日记')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
+    if (!takeQuota('chat', uid, AI_DAILY_CHAT_LIMIT)) throw err('今日 AI 额度已用完, 明天再来吧')
+    if (!keyDeepseek()) throw err('服务端未配置 DEEPSEEK_API_KEY')
+    const turns = Array.isArray(p.messages) ? p.messages : []
+    const dialog = turns
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+      .map((m) => `${m.role === 'user' ? '我' : '小橘'}: ${String(m.content || '').slice(0, 500)}`)
+      .join('\n')
+      .slice(-4000)
+    if (!dialog.trim()) throw err('还没聊到什么, 没什么可记的')
+
+    const d = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    let res
+    try {
+      res = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyDeepseek()}` },
+        body: JSON.stringify({
+          model: DEEPSEEK_MODEL,
+          temperature: 0.6,
+          max_tokens: 900,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你是一个日记代笔。从下面这段「用户与小橘」的对话里，把用户自己讲的经历、心情、计划整理成一篇第一人称日记。\n' +
+                '只写用户说过的内容，不要编造细节，不要出现「小橘」「AI」这些字眼，也不要写对话本身。\n' +
+                `如果对话里没有值得记录的私人内容（只是寒暄、问功能怎么用），返回 {"skip":true}。\n` +
+                `否则返回 JSON：{"title":"...","content":"..."}。title 不超过 4 个汉字（像标签：「糖水店」「后山风」），content 200~500 字，分段用 \\n。今天是 ${today}。`,
+            },
+            { role: 'user', content: dialog },
+          ],
+        }),
+        signal: AbortSignal.timeout(45_000),
+      })
+    } catch {
+      throw err('连不上 AI 服务, 检查下网络再试')
+    }
+    if (!res.ok) throw err(`AI 服务异常(${res.status})`)
+    const data = await res.json()
+    const raw = String(data?.choices?.[0]?.message?.content || '').trim()
+    let out = null
+    try {
+      out = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''))
+    } catch {
+      throw err('小猫走神了, 没能整理出日记, 稍后再试一次')
+    }
+    if (out && out.skip) return { skip: true }
+    const title = String(out?.title || '').trim().slice(0, 12)
+    const content = String(out?.content || '').trim()
+    if (!content) return { skip: true }
+    return { skip: false, title, content, entry_date: today }
+  },
+
+  // 关掉网站时只能 sendBeacon（拿不到返回值），先把对话留着，下次登录再问
+  'diary/pending/save': (p, uid) => {
+    if (!uid) throw err('请先登录')
+    const turns = Array.isArray(p.messages) ? p.messages.slice(-20) : []
+    const payload = JSON.stringify(
+      turns
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+        .map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 500) })),
+    )
+    if (payload.length < 20) throw err('内容为空')
+    db.prepare('DELETE FROM diary_pending WHERE user_id = ?').run(uid)
+    db.prepare('INSERT INTO diary_pending (user_id, payload, created_at) VALUES (?, ?, ?)').run(uid, payload, now())
+    return { ok: true }
+  },
+  'diary/pending/list': (_p, uid) => {
+    if (!uid) return []
+    return db
+      .prepare('SELECT id, payload, created_at FROM diary_pending WHERE user_id = ? ORDER BY id DESC LIMIT 1')
+      .all(uid)
+      .map((r) => {
+        let messages = []
+        try {
+          messages = JSON.parse(r.payload)
+        } catch {
+          messages = []
+        }
+        return { id: r.id, messages, created_at: r.created_at }
+      })
+  },
+  'diary/pending/drop': (p, uid) => {
+    if (!uid) return { ok: true }
+    db.prepare('DELETE FROM diary_pending WHERE user_id = ? AND id = ?').run(uid, Number(p.id) || 0)
+    return { ok: true }
+  },
+
   'notification/list': (_p, uid) => {
     if (!uid) return []
     // 获取发送给当前用户的通知(含 user_id=0 的全局通知)
@@ -3418,6 +3573,7 @@ const handlers = {
     for (const user of users) {
       stmt.run(user.id, p.title, p.content, nowTs)
     }
+    bumpBadgeAll('square')
     return { sent: true, count: users.length }
   },
   // 管理端通知列表: 群发是「每个用户插一行」, 直接 SELECT * 会把同一条通知列出 N 份,

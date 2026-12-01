@@ -43,7 +43,7 @@
           </svg>
           <span class="head-tool-cap">清空</span>
         </button>
-        <button class="head-tool" type="button" aria-label="关闭" @click="emit('close')">
+        <button class="head-tool" type="button" aria-label="关闭" @click="onClose">
           <span class="head-x">×</span>
           <span class="head-tool-cap">收起</span>
         </button>
@@ -74,22 +74,32 @@
         </p>
       </div>
 
-      <!-- ★ 2026-11-11 新用户「不知道跟猫说什么」：空会话时给四句起手式，
-           点一下就当作用户消息发出去，聊过一轮自动收起。
-           比写一段说明文字有用得多 —— 让人先看到"原来可以这样问"。 -->
-      <div v-if="showStarters" class="ai-starters">
-        <span class="ai-starters-cap">不知道说什么？点一句试试 👇</span>
-        <div class="ai-starter-row">
-          <button
-            v-for="s in STARTERS"
-            :key="s"
-            class="ai-starter"
-            type="button"
-            @click="send(s)"
-          >
-            {{ s }}
-          </button>
-        </div>
+    </div>
+
+    <!-- 上次直接关掉网页时留下的对话：登录后再问一次要不要补记。
+         不自动写 —— 隔了一晚上，用户可能已经不想记了。 -->
+    <div v-if="diaryAsk" class="ai-diary-ask">
+      <p>上次你和小橘聊的那些还没记成日记，要现在补上吗？</p>
+      <div class="ai-diary-acts">
+        <button type="button" class="ok" @click="acceptPending">写吧</button>
+        <button type="button" @click="dismissPending">不用了</button>
+      </div>
+    </div>
+
+    <!-- 四句起手式常驻在输入栏上方（原来只在空会话时出现，聊过一轮就消失）。
+         常驻之后「不知道能问什么」随时有答案：记录 / 倾诉 / 检索 / 提醒四种能力
+         各给一句现成的话，点一下直接当用户消息发出去。 -->
+    <div class="ai-starters" role="group" aria-label="试试这样问">
+      <div class="ai-starter-row">
+        <button
+          v-for="s in STARTERS"
+          :key="s"
+          class="ai-starter"
+          type="button"
+          @click="send(s)"
+        >
+          {{ s }}
+        </button>
       </div>
     </div>
 
@@ -146,10 +156,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { chatWithDeepSeek, deepSeekReady, refreshAiStatus } from '@/api/deepseek'
-import { cloudApi } from '@/api/cloud'
+import { beaconCall, cloudApi } from '@/api/cloud'
 import { useMemoriesStore } from '@/stores/memories'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
 import { useCompanionStore } from '@/stores/companion'
+import { useBadgeStore } from '@/stores/badges'
 import petSprite from './petSprite.vue'
 
 const emit = defineEmits(['close'])
@@ -195,6 +206,9 @@ function onPanelDragEnd() {
 onBeforeUnmount(onPanelDragEnd)
 // 面板关掉 / 切页面时把正在念的话掐掉，否则声音会跟着用户跑到别的页面
 onBeforeUnmount(() => stopSpeak())
+// 关网页时把还没记的对话存到服务端；必须在组件存活期间就挂上，卸载时再挂已经来不及
+onMounted(() => window.addEventListener('beforeunload', onBeforeUnload))
+onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload))
 
 const memoriesStore = useMemoriesStore()
 const auth = useCloudAuthStore()
@@ -281,15 +295,112 @@ async function resetForUser(uid) {
   // 没有历史就给一句开场白(未登录时也走这里, 此时只留在内存里)
   if (!messages.value.length) push({ role: 'ai', text: GREETING })
   await loadUserMemories()
+  void checkPending()
   scrollEnd()
+}
+
+// ---- 聊天 → 日记 ----
+// 用户点「收起」或直接关网页时，把这段对话交给小橘整理成一篇日记。
+// 只回来标题+正文，落库仍走 memoriesStore.addEntry —— 岛屿容量、AI 标题、
+// 封面生成（有权限才会真出图）这些既有限制一条都不用重写。
+const badge = useBadgeStore()
+const diaryAsk = ref(null) // 上次没记完的对话
+const diaryBusy = ref(false)
+// 已经写成日记到第几条：之后的对话才算「新的、还没记的」，
+// 否则每次收起都会把整段历史重新写一遍。
+let rememberedSeq = 0
+let pendingChecked = false
+
+function newerTurns() {
+  return messages.value
+    .filter((m) => (m.role === 'user' || m.role === 'ai') && m.text && m.id > rememberedSeq)
+    .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text }))
+    .slice(-16)
+}
+
+// 值不值得记：至少一句用户自己说的话、且不是「怎么用」这种一两个字
+function worthRemembering(turns) {
+  const said = turns.filter((t) => t.role === 'user')
+  const chars = said.reduce((n, t) => n + t.content.length, 0)
+  return said.length >= 1 && chars >= 12
+}
+
+async function writeDiary(turns) {
+  if (diaryBusy.value || !Array.isArray(turns) || !turns.length) return null
+  diaryBusy.value = true
+  try {
+    const draft = await cloudApi.aiDiaryDraft({ messages: turns })
+    if (!draft || draft.skip) {
+      push({ role: 'ai', text: '这几句还不太像一天的经过，你要是愿意多讲两句，我就帮你记下来。' })
+      return null
+    }
+    const first = memoriesStore.islands?.[0]
+    const data = {
+      content: draft.content,
+      title: draft.title || '',
+      date: draft.entry_date || '',
+      from_ai: 1,
+    }
+    // 优先放进用户已有的岛；一个岛都没有就先建「小橘的日记」
+    if (first?.space_id || first?.id) data.space_id = first.space_id || first.id
+    else data.space = '小橘的日记'
+    const item = await memoriesStore.addEntry(data, { cover: true })
+    rememberedSeq = seq
+    badge.refresh()
+    push({
+      role: 'ai',
+      text: `我把刚才聊的记成一篇日记了${draft.title ? `，叫《${draft.title}》` : ''}。想改的话，去记忆库点开那篇就能改。`,
+    })
+    return item
+  } catch {
+    // 写失败不弹错误：先留着对话，下次登录再问（关网页时也会自动存一份）
+    return null
+  } finally {
+    diaryBusy.value = false
+  }
+}
+
+// 收起 = 「写下来并提醒」：先关面板，再后台写，写好了推一条消息（会持久化，下次打开还在）
+function onClose() {
+  const turns = newerTurns()
+  if (worthRemembering(turns)) void writeDiary(turns)
+  emit('close')
+}
+
+// 直接关网页：只能 sendBeacon，先把对话存着
+function onBeforeUnload() {
+  const turns = newerTurns()
+  if (worthRemembering(turns)) beaconCall('diary/pending/save', { messages: turns })
+}
+
+async function checkPending() {
+  if (pendingChecked || !auth.isLogin) return
+  pendingChecked = true
+  try {
+    const list = await cloudApi.listDiaryPending()
+    const one = Array.isArray(list) ? list[0] : null
+    if (one && Array.isArray(one.messages) && one.messages.length) diaryAsk.value = one
+  } catch {
+    // 拉不到就算了，不影响聊天
+  }
+}
+
+function acceptPending() {
+  const one = diaryAsk.value
+  diaryAsk.value = null
+  if (!one) return
+  void writeDiary(one.messages)
+  cloudApi.dropDiaryPending({ id: one.id }).catch(() => {})
+}
+
+function dismissPending() {
+  const one = diaryAsk.value
+  diaryAsk.value = null
+  if (one) cloudApi.dropDiaryPending({ id: one.id }).catch(() => {})
 }
 
 const draft = ref('')
 const thinking = ref(false)
-// 只在"还没聊过"时展示起手式（开场白本身也算一条，所以阈值是 1）
-const showStarters = computed(
-  () => !thinking.value && messages.value.filter((m) => m.role !== 'memories').length <= 1,
-)
 const listRef = ref(null)
 
 // 每次请求携带的最近对话条数(超出部分不发送给模型)
@@ -1156,17 +1267,53 @@ watch(
 
 /* 起手式：四个小胶囊，点一下直接把这句话当成用户消息发出去。
    比写「你可以这样问」的说明文字有效 —— 让人先看到一句现成的话。 */
-.ai-starters {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 2px 0 4px 38px;
+/* 上次没记完的对话：一条居中的询问卡，放在起手式上方，不抢聊天气泡的位置 */
+.ai-diary-ask {
+  margin: 0 10px 8px;
+  padding: 10px 12px;
+  border: 1px solid #f0d9c4;
+  border-radius: 12px;
+  background: #fff8ef;
+  color: #7d5a3c;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
-.ai-starters-cap {
-  font-size: 12px;
-  color: #a08063;
-  letter-spacing: 0.3px;
+.ai-diary-ask p {
+  margin: 0 0 8px;
+}
+
+.ai-diary-acts {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-diary-acts button {
+  padding: 5px 14px;
+  border: 1px solid #efd7bf;
+  border-radius: 999px;
+  background: #fffdf9;
+  color: #8a5f43;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ai-diary-acts button:hover {
+  background: #fdeedd;
+}
+
+.ai-diary-acts button.ok {
+  border-color: #f0b877;
+  background: #f7a93c;
+  color: #fff;
+}
+
+.ai-diary-acts button.ok:hover {
+  background: #ef9a26;
+}
+
+.ai-starters {
+  padding: 0 10px 8px;
 }
 
 /* 2×2 网格而不是 flex-wrap：四条长短不一，wrap 会排成 3+1，看着像漏了一个 */
@@ -1201,12 +1348,12 @@ watch(
 /* 手机上气泡没有左侧头像缩进，起手式跟着贴边；四个胶囊排成两行 */
 @media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
   .ai-starters {
-    padding-left: 0;
+    padding: 0 8px 6px;
   }
 
   .ai-starter {
-    font-size: 12px;
-    padding: 6px 10px;
+    font-size: 11.5px;
+    padding: 6px 8px;
   }
 }
 
