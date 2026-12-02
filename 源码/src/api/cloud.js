@@ -73,6 +73,10 @@ export const cloudApi = {
   aiChat: (p) => call('ai/chat', p),
   // 记忆封面: 服务端用 DeepSeek 扩写画面描述, 再由智谱文生图, 返回封面地址
   aiCover: (p) => call('ai/cover', p),
+  // 画册: 小橘按聊天内容画的画(增由 aiCover 的 keep=1 完成)
+  listArts: () => call('ai/art/list', {}),
+  renameArt: (p) => call('ai/art/rename', p),
+  removeArt: (p) => call('ai/art/remove', p),
   // 认证
   register: (p) => call('auth/register', p),
   login: (p) => call('auth/login', p),

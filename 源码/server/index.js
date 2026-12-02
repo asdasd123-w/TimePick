@@ -178,6 +178,57 @@ fs.mkdirSync(uploadsDir, { recursive: true })
 // AI 生成的封面单独存放, 经 /uploads/covers/xxx 静态访问
 const coversDir = path.join(uploadsDir, 'covers')
 fs.mkdirSync(coversDir, { recursive: true })
+
+// ---- 小橘的画册 ----
+// 图还是放在 uploads/covers（和记忆封面共用一套存储/清理），ai_art 只负责记「谁画的、
+// 画的是哪段对话、叫什么名字」。这样用户能在自己的画册里回头改名/删除/再打开，
+// 而不是图刷过去就没了。
+function recordArt(uid, { url, title, scene, source }) {
+  if (!uid || !url) return null
+  const hit = db.prepare('SELECT * FROM ai_art WHERE user_id = ? AND url = ? LIMIT 1').get(uid, url)
+  if (hit) return hit
+  const name = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 40) || '小橘画的画'
+  const r = db
+    .prepare(
+      'INSERT INTO ai_art (user_id, url, title, scene, source, memory_id, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)',
+    )
+    .run(uid, url, name, String(scene || '').slice(0, 600), String(source || '').slice(0, 1600), now())
+  return db.prepare('SELECT * FROM ai_art WHERE id = ?').get(r.lastInsertRowid)
+}
+
+function artView(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    url: row.url,
+    title: row.title,
+    scene: row.scene,
+    source: row.source,
+    memory_id: Number(row.memory_id) || 0,
+    created_at: row.created_at,
+  }
+}
+
+// 删图前先确认文件名长得像我们自己的产物，再确认没被某篇记忆当封面
+// （封面被删 = 那篇记忆直接裂图，宁可留着文件只从画册移除）。
+function dropArtFile(url) {
+  let id = 0
+  try {
+    id = db.prepare('SELECT id FROM memory_item WHERE ai_cover = ? LIMIT 1').get(url)?.id || 0
+  } catch {
+    id = 0
+  }
+  if (id) return { removed: false, usedBy: id }
+  const base = String(url || '').split('?')[0].split('/').pop() || ''
+  if (!/^cover_[\w.-]+\.(png|jpe?g|webp)$/i.test(base)) return { removed: false, usedBy: 0 }
+  try {
+    const f = path.join(coversDir, base)
+    if (fs.existsSync(f)) fs.unlinkSync(f)
+    return { removed: true, usedBy: 0 }
+  } catch {
+    return { removed: false, usedBy: 0 }
+  }
+}
 // AI 生成的视频单独存放, 经 /uploads/videos/xxx 静态访问(与封面共用 /uploads 静态目录)
 const videosDir = path.join(uploadsDir, 'videos')
 fs.mkdirSync(videosDir, { recursive: true })
@@ -1448,7 +1499,13 @@ const handlers = {
     if (!p.force) {
       const hit = coverDedupe.get(dedupeKey)
       if (hit && now() - hit.at < COVER_DEDUPE_WINDOW && fs.existsSync(hit.file)) {
-        return { cover: hit.url, scene: hit.scene, model: ZHIPU_IMAGE_MODEL, deduped: true }
+        const out = { cover: hit.url, scene: hit.scene, model: ZHIPU_IMAGE_MODEL, deduped: true }
+        // 同一段对话又点了一次「画张图」：图是复用的，别在画册里堆重复条目
+        if (p.keep) {
+          const art = recordArt(uid, { url: hit.url, title, scene: hit.scene, source: content })
+          if (art) out.art = artView(art)
+        }
+        return out
       }
     }
 
@@ -1521,7 +1578,41 @@ const handlers = {
       watermarkRemoved: cropped,
     }
     coverDedupe.set(dedupeKey, { at: now(), url: data.cover, scene, file: path.join(coversDir, name) })
+    // keep=1：这次画图来自聊天面板，用户要能回头在画册里找到它
+    if (p.keep) {
+      const art = recordArt(uid, { url: data.cover, title, scene, source: content })
+      if (art) data.art = artView(art)
+    }
     return data
+  },
+
+  // ---- 画册：小橘画的画（list / rename / remove；「增」由 ai/cover 的 keep=1 完成）----
+  'ai/art/list': (p, uid) => {
+    if (!uid) throw err('请先登录')
+    const limit = Math.min(Math.max(Number(p.limit) || 60, 1), 200)
+    return db
+      .prepare('SELECT * FROM ai_art WHERE user_id = ? ORDER BY id DESC LIMIT ?')
+      .all(uid, limit)
+      .map(artView)
+  },
+  'ai/art/rename': (p, uid) => {
+    if (!uid) throw err('请先登录')
+    const id = Number(p.id) || 0
+    const title = String(p.title || '').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (!id) throw err('缺少画作编号')
+    if (!title) throw err('名字不能为空')
+    const r = db.prepare('UPDATE ai_art SET title = ? WHERE id = ? AND user_id = ?').run(title, id, uid)
+    if (!r.changes) throw err('这张画不存在或不属于你')
+    return { id, title }
+  },
+  'ai/art/remove': (p, uid) => {
+    if (!uid) throw err('请先登录')
+    const id = Number(p.id) || 0
+    const row = db.prepare('SELECT * FROM ai_art WHERE id = ? AND user_id = ?').get(id, uid)
+    if (!row) throw err('这张画不存在或不属于你')
+    db.prepare('DELETE FROM ai_art WHERE id = ?').run(id)
+    const gone = dropArtFile(row.url)
+    return { id, fileRemoved: gone.removed, usedByMemory: gone.usedBy }
   },
 
   // ---------- 认证 ----------
@@ -2308,6 +2399,18 @@ const handlers = {
       )
     }
     const item = itemWithMeta(r.lastInsertRowid)
+    // 这张封面要是小橘画册里的画，把记忆 id 记回去 —— 画册里才能「看那篇记忆」
+    if (p.ai_cover) {
+      try {
+        db.prepare('UPDATE ai_art SET memory_id = ? WHERE user_id = ? AND url = ?').run(
+          item.id,
+          uid,
+          String(p.ai_cover),
+        )
+      } catch {
+        // 老库没有 ai_art 表也不该让新建记忆失败
+      }
+    }
     // 新建时就勾了「公开」= 直接进广场（与记忆库里点「分享到广场」同一结果）
     if (Number(item.is_public) === 1) {
       try {

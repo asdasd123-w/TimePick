@@ -406,3 +406,19 @@ CREATE TABLE IF NOT EXISTS diary_pending (
 );
 
 CREATE INDEX IF NOT EXISTS idx_diary_pending_user ON diary_pending (user_id);
+
+-- 小橘画的画：从聊天里生成的插画单独成册。
+-- 文件仍在 uploads/covers（和记忆封面同一套存储/清理），这里只记「谁画的、画的是什么对话」，
+-- 用户才能在自己的画册里改名、删除、再打开看，而不是刷过去就没了。
+CREATE TABLE IF NOT EXISTS ai_art (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+  url        TEXT    NOT NULL,
+  title      TEXT    NOT NULL DEFAULT '',
+  scene      TEXT    NOT NULL DEFAULT '',
+  source     TEXT    NOT NULL DEFAULT '',
+  memory_id  INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_art_user ON ai_art (user_id, created_at DESC);

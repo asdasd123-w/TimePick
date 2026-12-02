@@ -153,9 +153,72 @@
         </svg>
         <span>{{ recallBusy ? '翻找中…' : '翻翻旧事' }}</span>
       </button>
+      <button class="ai-tool" type="button" :class="{ act: galleryOpen }" @click="toggleGallery">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3.5" y="5" width="17" height="14" rx="2" />
+          <path d="M3.5 16l4.5-4 3.5 3 3-2.5 6 4.5" />
+          <circle cx="8.5" cy="9.5" r="1.2" />
+        </svg>
+        <span>画册{{ arts.length ? ` ${arts.length}` : '' }}</span>
+      </button>
     </div>
 
-    <!-- 画好的插画：先给用户看，满意再连同它记成一篇（这张图会成为那条记忆的封面） -->
+    <!-- 画册：小橘按聊天画过的画都在这儿（点开可改名 / 删除 / 去看它配的那篇记忆）。
+         「增」不需要按钮 —— 每次在聊天里画完就自动记进来了。 -->
+    <div v-if="galleryOpen" class="ai-gal">
+      <div class="pk-head">
+        <b>小橘的画册</b>
+        <span class="pk-count">{{ arts.length ? `共 ${arts.length} 张` : '还空着' }}</span>
+        <button type="button" class="pk-x" aria-label="关闭画册" @click="closeGallery">×</button>
+      </div>
+
+      <!-- 单张详情 -->
+      <div v-if="artPick" class="gal-detail">
+        <img :src="artPick.url" :alt="artPick.title" />
+        <div class="gal-name">
+          <input
+            v-model="artName"
+            maxlength="40"
+            type="text"
+            placeholder="给它起个名字"
+            @keyup.enter="renameArt"
+          />
+          <button
+            type="button"
+            :disabled="!artName.trim() || artName.trim() === artPick.title"
+            @click="renameArt"
+          >
+            保存
+          </button>
+        </div>
+        <p v-if="artSrc" class="gal-src"><b>画的是：</b>{{ artSrc }}</p>
+        <div class="gal-ops">
+          <button v-if="artPick.memory_id" class="gal-go" type="button" @click="openArtMemory">
+            看那篇记忆
+          </button>
+          <button
+            class="gal-del"
+            type="button"
+            :class="{ armed: artDelArm }"
+            @click="removeArt"
+          >
+            {{ artDelArm ? '再点一次删除' : '删除' }}
+          </button>
+          <button type="button" @click="backToGrid">返回</button>
+        </div>
+      </div>
+
+      <!-- 网格列表 -->
+      <div v-else class="gal-grid">
+        <button v-for="a in arts" :key="a.id" class="gal-cell" type="button" @click="openArt(a)">
+          <img :src="a.url" :alt="a.title" loading="lazy" />
+          <span>{{ a.title }}</span>
+        </button>
+        <p v-if="!arts.length" class="gal-empty">
+          还没画过。跟小橘聊两句，点上面的「画张图」，画完就会收进这里。
+        </p>
+      </div>
+    </div>
     <div v-if="artUrl" class="ai-art">
       <img :src="artUrl" alt="小橘按刚才的聊天画的插画" />
       <div class="at-foot">
@@ -391,6 +454,11 @@ async function resetForUser(uid) {
   rememberedSeq = 0
   saveNote.value = null
   lastSavedId = 0
+  // 换人 = 换画册，别把上一个账号的画留在按钮计数里
+  arts.value = []
+  artPick.value = null
+  galleryOpen.value = false
+  artUrl.value = ''
   if (uid) {
     await ensureConversation()
     await loadHistory()
@@ -502,6 +570,9 @@ async function writeDiary(turns, opts = {}) {
     lastSavedId = item?.id || 0
     lastSavedAt = Date.now()
     badge.refresh()
+    // 这张画成了某篇记忆的封面：服务端刚把 memory_id 写回去，本地跟着刷一次，
+    // 画册详情里的「看那篇记忆」才有得点
+    if (opts.aiCover) void loadArts()
     // 常驻状态条：不管走哪条路径（收起 / 关网页后补记 / 直接说"存进记忆库"）都更新，
     // 用户随时能看到"刚才那段到底存哪儿了、叫什么名字"。
     saveNote.value = {
@@ -580,6 +651,107 @@ const pickedIds = ref([])
 const artUrl = ref('')
 const artBusy = ref(false)
 const recallBusy = ref(false)
+// 画这张图时用的那几段对话：等下点「连同这张记成一篇」要写的是同一段，
+// 不能因为中间又聊了几句就换成别的
+const artTurns = ref([])
+
+// ---- 画册：小橘按聊天画过的画 ----
+// 「增」不用按钮，画完就自动进册；用户能做的是 看 / 改名 / 删除 / 跳到它配的那篇记忆。
+const galleryOpen = ref(false)
+const arts = ref([])
+const artPick = ref(null)
+const artName = ref('')
+const artSrc = ref('')
+const artDelArm = ref(false)
+
+async function loadArts() {
+  try {
+    const list = await cloudApi.listArts()
+    arts.value = Array.isArray(list) ? list : []
+  } catch {
+    // 画册拉不到不该影响聊天和画图
+  }
+}
+
+function toggleGallery() {
+  if (galleryOpen.value) {
+    closeGallery()
+    return
+  }
+  galleryOpen.value = true
+  // 两个浮层同时开会把聊天区挤没，开一个就关另一个
+  pickOpen.value = false
+  artPick.value = null
+  artDelArm.value = false
+  void loadArts()
+}
+
+function closeGallery() {
+  galleryOpen.value = false
+  artPick.value = null
+  artDelArm.value = false
+}
+
+function openArt(a) {
+  artPick.value = a
+  artName.value = a.title || ''
+  // 只给最后两轮：整段对话贴上去既占地方，又让人误以为画的是更早那段
+  artSrc.value = String(a.source || '')
+    .split('\n')
+    .filter((x) => x.trim())
+    .slice(-2)
+    .join('\n')
+  artDelArm.value = false
+}
+
+function backToGrid() {
+  artPick.value = null
+  artDelArm.value = false
+}
+
+async function renameArt() {
+  const cur = artPick.value
+  const title = artName.value.replace(/\s+/g, ' ').trim()
+  if (!cur || !title || title === cur.title) return
+  try {
+    await cloudApi.renameArt({ id: cur.id, title })
+    cur.title = title
+    const hit = arts.value.find((x) => x.id === cur.id)
+    if (hit) hit.title = title
+    saveNote.value = { tone: 'ok', text: `改好了，这张现在叫《${title}》。` }
+  } catch (e) {
+    saveNote.value = { tone: 'err', text: String((e && e.message) || '改名失败了，再试一次。') }
+  }
+}
+
+// 删除要点两次：画册里的东西是「作品」，误触一次就没了太亏
+async function removeArt() {
+  const cur = artPick.value
+  if (!cur) return
+  if (!artDelArm.value) {
+    artDelArm.value = true
+    return
+  }
+  try {
+    const r = await cloudApi.removeArt({ id: cur.id })
+    arts.value = arts.value.filter((x) => x.id !== cur.id)
+    artPick.value = null
+    artDelArm.value = false
+    saveNote.value =
+      r && r.usedByMemory
+        ? { tone: 'warn', text: '已从画册移除。这张还是某篇记忆的封面，图先留着，免得那篇裂开。' }
+        : { tone: 'ok', text: '删掉了。' }
+  } catch (e) {
+    saveNote.value = { tone: 'err', text: String((e && e.message) || '删除失败了，再试一次。') }
+  }
+}
+
+function openArtMemory() {
+  const id = artPick.value?.memory_id
+  if (!id) return
+  closeGallery()
+  openMemory(id)
+}
 
 // 能进记忆的只有这两类（记忆卡片、系统提示不算），最多给最近 40 条
 const pickable = computed(() =>
@@ -630,7 +802,9 @@ function togglePickOpen() {
 // 选中的话 → 交给模型的格式；一条都没选就退回最近 6 条
 function selectedTurns() {
   const ids = pickedIds.value
-  const pool = pickable.value.filter((t) => ids.includes(t.id))
+  // ★ 只有选段面板开着时才算「用户挑的」：pickedIds 会一直留着上次的勾选，
+  //   不这样判断的话，用户先记过一篇、又聊了几句再画图，画/检索会用到旧的那几条。
+  const pool = pickOpen.value ? pickable.value.filter((t) => ids.includes(t.id)) : []
   const use = pool.length ? pool : pickable.value.slice(-6)
   return use.map((t) => ({ role: t.role === 'ai' ? 'assistant' : 'user', content: t.text }))
 }
@@ -665,18 +839,32 @@ async function drawArt() {
   artBusy.value = true
   saveNote.value = { tone: 'busy', text: '小橘正在画，大概十几秒…' }
   try {
-    const said = turns
+    const mine = turns
       .filter((t) => t.role === 'user')
-      .map((t) => t.content)
-      .join('；')
+      .map((t) => String(t.content || '').trim())
+      .filter(Boolean)
+    // 画名取「最后一句」而不是把整段拼起来：以前拼成一串会变成
+    // 「你好，今天吃饭了吗；今天下雨了；今天傍晚在江边…」——画册里根本没法看。
+    // 再取第一个小句当名字：「昨晚给自己煮了番茄鸡蛋面，撒了一把小葱」→「昨晚给自己煮了番茄鸡蛋面」，
+    // 比硬切 18 个字读着像标题。
+    const lastSaid = (mine[mine.length - 1] || '').replace(/^[，,。.、\s]+/, '')
+    const firstClause = lastSaid.split(/[，,。.！？!?；;]/)[0].trim()
+    const title =
+      (firstClause.length >= 6 ? firstClause : lastSaid).slice(0, 18) || '小橘画的画'
     const content = turns
       .map((t) => `${t.role === 'user' ? '我' : '小橘'}：${t.content}`)
       .join('\n')
       .slice(0, 1200)
-    const r = await cloudApi.aiCover({ title: said.slice(0, 40), content })
+    const r = await cloudApi.aiCover({ title, content, keep: 1 })
     if (!r || !r.cover) throw new Error('没画出来')
     artUrl.value = r.cover
-    saveNote.value = { tone: 'ok', text: '画好了，看看像不像。不满意可以换一张。' }
+    artTurns.value = turns
+    // 服务端已经把它记进画册了，这里顺手同步本地列表，按钮上的张数立刻变
+    if (r.art && !arts.value.some((a) => a.id === r.art.id)) arts.value.unshift(r.art)
+    saveNote.value = {
+      tone: 'ok',
+      text: '画好了，也收进画册了。不满意可以换一张，画册里能改名和删除。',
+    }
   } catch (e) {
     const msg = String((e && e.message) || '')
     // 额度/权限类提示照原样给用户（"今日额度已用完"比"失败了"有用得多）
@@ -690,12 +878,14 @@ async function drawArt() {
 }
 
 async function saveArt() {
-  const turns = selectedTurns()
+  // 用「画这张图时的那段对话」，别拿此刻的最新对话 —— 图和文字必须是同一件事
+  const turns = artTurns.value.length ? artTurns.value : selectedTurns()
   if (!turns.length) return
   saveNote.value = { tone: 'busy', text: '正在整理成一篇，带上这张图…' }
   const item = await writeDiary(turns, { force: true, quiet: true, aiCover: artUrl.value })
   if (item) {
     artUrl.value = ''
+    artTurns.value = []
     pickOpen.value = false
   }
 }
@@ -1370,6 +1560,8 @@ onMounted(async () => {
   void syncDrawPermission()
   loadPet()
   await resetForUser(auth.user?.id || 0)
+  // 画册张数要在一打开就对得上，不能等用户点进去才拉
+  if (auth.user?.id) void loadArts()
 })
 
 // 挂载时可能还没登录(用户点开面板才去登录) —— 盯着 uid, 一旦拿到就换成本人的那份对话
@@ -1742,8 +1934,9 @@ watch(
 /* 三个功能入口：等宽三列一行放下（图标 + 两三个字），窄屏也不换行 */
 .ai-tools {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  /* 四个入口：记成一篇 / 画张图 / 翻翻旧事 / 画册 */
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
   padding: 0 10px 8px;
 }
 
@@ -1808,6 +2001,186 @@ watch(
   opacity: 0.6;
 }
 
+/* ---- 画册 ----
+   为什么是覆盖式浮层而不是往输入栏上方再加一块：画册详情（大图 + 名字 + 来源 + 按钮）
+   至少要 400px，和聊天记录、插画卡抢同一块高度，实测被挤成一条缝（按钮全看不见）。
+   做成盖住整个面板的一层，图片和按钮都能完整显示，关掉就回到聊天。 */
+.ai-gal {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 18px;
+  background: linear-gradient(165deg, rgba(255, 249, 241, 0.99), rgba(250, 235, 221, 0.99));
+}
+
+.ai-gal .pk-head {
+  flex: none;
+  padding: 12px 14px;
+}
+
+.gal-grid {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  align-content: start;
+  padding: 10px 12px 14px;
+}
+
+.gal-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid #f2e6d4;
+  border-radius: 9px;
+  background: #fff;
+  color: #6d543c;
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.gal-cell img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 6px;
+  background: #f4ece1;
+  object-fit: cover;
+}
+
+.gal-cell span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gal-cell:hover {
+  border-color: #f0bc92;
+  background: #fffaf2;
+}
+
+.gal-empty {
+  grid-column: 1 / -1;
+  margin: 6px 2px;
+  color: #a08a72;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gal-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+}
+
+/* 详情里的图按原比例完整显示 —— 画册的重点是「看清那张画」，绝不裁 */
+.gal-detail > img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #f4ece1;
+  object-fit: contain;
+}
+
+.gal-name {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.gal-name input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #eddfc9;
+  border-radius: 8px;
+  background: #fff;
+  color: #5c4a38;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.gal-name input:focus {
+  border-color: #f0bc92;
+}
+
+.gal-name button {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid #f0bc92;
+  border-radius: 8px;
+  background: #fdf1e3;
+  color: #b96b2c;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.gal-name button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.gal-src {
+  max-height: 56px;
+  overflow-y: auto;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fdf6ea;
+  color: #94806a;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.gal-src b {
+  color: #7a5c3e;
+  font-weight: 600;
+}
+
+.gal-ops {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.gal-ops button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #eddfc9;
+  border-radius: 9px;
+  background: #fff;
+  color: #7a5c3e;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.gal-ops .gal-go {
+  border-color: #f0bc92;
+  background: #fdf1e3;
+  color: #b96b2c;
+}
+
+/* 删除要连点两下，第二下才染红，避免误触 */
+.gal-ops .gal-del.armed {
+  border-color: #e6a79b;
+  background: #fdecea;
+  color: #c0392b;
+}
+
 /* 画好的插画 */
 .ai-art {
   margin: 0 10px 8px;
@@ -1820,11 +2193,14 @@ watch(
 .ai-art img {
   display: block;
   width: 100%;
-  /* 面板本身高度有限（桌面 72%、手机 68%），图太高会把聊天区挤没 */
-  height: clamp(84px, 21vh, 168px);
+  /* ★ 以前是固定 84~168px + object-fit: cover —— 图被横向裁掉大半（用户：画没显示完整）。
+     现在按原比例自适应，只给一个高度上限；超高的图用 contain 收进框里，
+     宁可上下留白也不裁画面。 */
+  height: auto;
+  max-height: clamp(120px, 30vh, 260px);
   border-radius: 8px;
   background: #f4ece1;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .at-foot {
@@ -2147,6 +2523,40 @@ watch(
   /* 手机上整块面板只有 ~560px：列表再高，聊天区就剩两行了（实测 86px） */
   .pk-list {
     max-height: 132px;
+  }
+
+  /* 四个入口挤一行，字和图标都得收一点，否则「翻翻旧事」会变省略号 */
+  .ai-tools {
+    gap: 4px;
+    padding: 0 8px 6px;
+  }
+
+  .ai-tool {
+    gap: 3px;
+    padding: 6px 3px;
+    font-size: 11px;
+  }
+
+  .ai-tool svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .ai-art img {
+    max-height: 24vh;
+  }
+
+  .ai-gal .pk-head {
+    padding: 10px 12px;
+  }
+
+  .gal-grid {
+    gap: 6px;
+    padding: 8px 10px 12px;
+  }
+
+  .gal-detail {
+    padding: 8px 10px 12px;
   }
 }
 
