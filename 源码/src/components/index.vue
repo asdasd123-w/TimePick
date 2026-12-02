@@ -172,9 +172,11 @@
       </router-view>
     </main>
 
-    <!-- 右上角私信铃铛: 原先挂在左侧导航里, 现挪到右上角; 未读数仍走同一个 dmUnread -->
+    <!-- 右上角私信铃铛: 原先挂在左侧导航里, 现挪到右上角; 未读数仍走同一个 dmUnread。
+         小橘面板打开时先收起它：铃铛 z-index 900、面板 70，手机上铃铛正好压在
+         面板左下角（挡住"记成一篇"的底部按钮），桌面上也会盖住面板右上角。 -->
     <button
-      v-if="auth.isLogin"
+      v-if="auth.isLogin && !companion.showAi"
       class="idx-bell"
       :class="{ alert: dmUnread > 0 }"
       type="button"

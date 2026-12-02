@@ -52,11 +52,21 @@
 
     <div ref="listRef" class="ai-list">
       <template v-for="m in messages" :key="m.id">
-        <!-- 记忆卡片消息: 封面图预留位 -->
+        <!-- 记忆卡片消息: 封面图预留位。
+             items 既可能是纯文本（旧数据/别的入口塞进来的），也可能是
+             {id,title,summary}（「翻翻旧事」的检索结果）—— 后者可点开查看。 -->
         <div v-if="m.role === 'memories'" class="mem-row">
-          <div v-for="it in m.items" :key="it" class="mem-card">
+          <div
+            v-for="(it, i) in m.items"
+            :key="(it && it.id) || i"
+            class="mem-card"
+            :class="{ link: it && it.id }"
+            @click="it && it.id && openMemory(it.id)"
+          >
             <span class="img-slot mem-thumb">图</span>
-            <span class="mem-cap">{{ it }}</span>
+            <span class="mem-cap">{{
+              it && it.id ? `《${it.title || '无题'}》${it.summary ? ' ' + it.summary : ''}` : it
+            }}</span>
           </div>
         </div>
         <div v-else class="msg" :class="m.role">
@@ -111,19 +121,86 @@
       <button type="button" class="sv-x" aria-label="知道了" @click="saveNote = null">×</button>
     </div>
 
-    <!-- 四句起手式常驻在输入栏上方（原来只在空会话时出现，聊过一轮就消失）。
-         常驻之后「不知道能问什么」随时有答案：记录 / 倾诉 / 检索 / 提醒四种能力
-         各给一句现成的话，点一下直接当用户消息发出去。 -->
-    <div class="ai-starters" role="group" aria-label="试试这样问">
-      <div class="ai-starter-row">
+    <!-- 小橘能做的三件事：常驻在输入栏上方。
+         原来这里是四句示例问法 —— 那只是「教你怎么打字」，聊过一轮就没用了；
+         用户真正缺的是「不打字也能让它干活」，所以换成功能入口：
+         记成一篇（可挑段）/ 画张图 / 翻翻旧事。 -->
+    <div class="ai-tools" role="group" aria-label="小橘能帮你做的事">
+      <button class="ai-tool" type="button" :class="{ act: pickOpen }" @click="togglePickOpen">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 3h9l3 3v15H6z" />
+          <path d="M9 9h6M9 13h6M9 17h4" />
+        </svg>
+        <span>记成一篇</span>
+      </button>
+      <button
+        class="ai-tool"
+        type="button"
+        :class="{ off: !canDraw }"
+        :disabled="artBusy"
+        @click="drawArt"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 20h4L18 10l-4-4L4 16v4z" />
+          <path d="M14 6l4 4" />
+        </svg>
+        <span>{{ artBusy ? '在画…' : '画张图' }}</span>
+      </button>
+      <button class="ai-tool" type="button" :disabled="recallBusy" @click="recallOld">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5" />
+          <path d="M15.5 15.5 21 21" />
+        </svg>
+        <span>{{ recallBusy ? '翻找中…' : '翻翻旧事' }}</span>
+      </button>
+    </div>
+
+    <!-- 画好的插画：先给用户看，满意再连同它记成一篇（这张图会成为那条记忆的封面） -->
+    <div v-if="artUrl" class="ai-art">
+      <img :src="artUrl" alt="小橘按刚才的聊天画的插画" />
+      <div class="at-foot">
+        <button class="at-go" type="button" :disabled="diaryBusy" @click="saveArt">
+          连同这张记成一篇
+        </button>
+        <button type="button" @click="drawArt">换一张</button>
+        <button class="at-x" type="button" aria-label="收起插画" @click="artUrl = ''">×</button>
+      </div>
+    </div>
+
+    <!-- 选段面板：勾哪几句进这篇记忆。默认勾最近 6 条（约 3 轮），
+         用户什么都不改直接点「记下来」也能成 —— 这就是「不选则用最近对话」。 -->
+    <div v-if="pickOpen" class="ai-pick">
+      <div class="pk-head">
+        <b>挑要记的对话</b>
+        <span class="pk-count">已选 {{ pickedIds.length }} 条</span>
+        <button type="button" class="pk-all" @click="toggleAll">
+          {{ allPicked ? '全不选' : '全选' }}
+        </button>
+        <button type="button" class="pk-x" aria-label="关闭" @click="pickOpen = false">×</button>
+      </div>
+      <div class="pk-list">
         <button
-          v-for="s in STARTERS"
-          :key="s"
-          class="ai-starter"
+          v-for="t in pickableShown"
+          :key="t.id"
           type="button"
-          @click="send(s)"
+          class="pk-row"
+          :class="{ on: pickedIds.includes(t.id) }"
+          @click="togglePick(t.id)"
         >
-          {{ s }}
+          <span class="pk-tick" aria-hidden="true"></span>
+          <i class="pk-who" :class="t.role">{{ t.role === 'user' ? '你' : '小橘' }}</i>
+          <span class="pk-text">{{ t.text }}</span>
+        </button>
+        <p v-if="!pickable.length" class="pk-empty">还没聊什么，先说两句今天的事吧。</p>
+      </div>
+      <div class="pk-foot">
+        <button
+          class="pk-go"
+          type="button"
+          :disabled="diaryBusy || !pickedIds.length"
+          @click="savePicked"
+        >
+          {{ diaryBusy ? '正在整理…' : '就这些，记下来' }}
         </button>
       </div>
     </div>
@@ -181,7 +258,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { chatWithDeepSeek, deepSeekReady, refreshAiStatus } from '@/api/deepseek'
+import { chatWithDeepSeek, deepSeekReady, imageReady, refreshAiStatus } from '@/api/deepseek'
 import { beaconCall, cloudApi } from '@/api/cloud'
 import { useMemoriesStore } from '@/stores/memories'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
@@ -244,15 +321,9 @@ const companion = useCompanionStore()
 // 原先存在 localStorage 的固定 key 里 —— 那台浏览器上换个人登录, 上一个人的聊天记录
 // 会原样留在这里, AI 就顺着别人的上下文接着聊。现在改成后端 ai_conversation /
 // ai_message(查询时带 user_id 归属校验), 换账号就换一份, 互相看不到。
-const GREETING = '你好呀，我是小橘。想不起从哪说起也没关系 —— 点下面任一句试试，或者直接打字。'
-// 起手式：新用户对着空输入框最常见的反应是"不知道能问什么"。
-// 这四句覆盖了聊天/记录/检索/提醒四种能力，点一次就把用法演示给他看。
-const STARTERS = [
-  '帮我记下今天的小事',
-  '我最近有点累，陪我说说',
-  '我上个月都记了些什么？',
-  '提醒我明天要做什么',
-]
+// 打招呼：原来引导"点下面任一句"，现在下面没有例句了（改成三个功能按钮），
+// 文案跟着改，免得指着一个不存在的东西。
+const GREETING = '你好呀，我是小橘。随便说点什么，说完可以用下面的按钮让我记成一篇、画张图，或者翻翻旧事。'
 const convId = ref(0) // 0 = 未登录或还没拿到会话
 let seq = 0
 const messages = ref([])
@@ -421,6 +492,8 @@ async function writeDiary(turns, opts = {}) {
       date: draft.entry_date || '',
       from_ai: 1,
     }
+    // 用户先点了「画张图」、再点「连同这张记成一篇」：用它当封面，不再让后台另画一张
+    if (opts.aiCover) data.aiCover = opts.aiCover
     // 优先放进用户已有的岛；一个岛都没有就先建「小橘的日记」
     if (first?.id) data.space_id = first.id
     else data.space = '小橘的日记'
@@ -490,6 +563,198 @@ function retrySave() {
 function goPrivacy() {
   emit('close')
   router.push({ name: 'privacy' })
+}
+
+// 检索结果卡片 / 状态条上的「去看看」：打开那条记忆
+function openMemory(id) {
+  if (!id) return
+  emit('close')
+  router.push({ name: 'memory', query: { edit: String(id) } })
+}
+
+// ---- 输入栏上方的三个功能入口 ----
+// 为什么要有：原先要「打字让小橘去存」—— 一句话得说准，说错一个字它就去聊别的了。
+// 改成按钮：点一下、勾哪几句、存哪一次，完全由用户说了算。
+const pickOpen = ref(false)
+const pickedIds = ref([])
+const artUrl = ref('')
+const artBusy = ref(false)
+const recallBusy = ref(false)
+
+// 能进记忆的只有这两类（记忆卡片、系统提示不算），最多给最近 40 条
+const pickable = computed(() =>
+  messages.value
+    .filter((m) => (m.role === 'user' || m.role === 'ai') && m.text && m.text.trim())
+    .slice(-40),
+)
+const allPicked = computed(
+  () => pickable.value.length > 0 && pickedIds.value.length === pickable.value.length,
+)
+// 列表倒序显示（新的在上）：默认勾的「最近 6 条」就在第一屏，
+// 用户不用往下滚才知道自己选了哪些。正序的 pickable 仍用于拼 turns。
+const pickableShown = computed(() => pickable.value.slice().reverse())
+// 生图能力：imageReady() 读的是模块级非响应式缓存，所以用 ref 接一下，
+// 否则「画张图」按钮永远是灰的（computed 不会因为内部变量变化重算）。
+const canDraw = ref(false)
+
+async function syncDrawPermission() {
+  try {
+    await refreshAiStatus()
+  } catch {
+    /* 探测失败当作不可用 */
+  }
+  canDraw.value = imageReady()
+}
+
+function togglePick(id) {
+  const i = pickedIds.value.indexOf(id)
+  if (i >= 0) pickedIds.value.splice(i, 1)
+  else pickedIds.value.push(id)
+}
+
+function toggleAll() {
+  pickedIds.value = allPicked.value ? [] : pickable.value.map((t) => t.id)
+}
+
+function togglePickOpen() {
+  if (pickOpen.value) {
+    pickOpen.value = false
+    return
+  }
+  pickOpen.value = true
+  artUrl.value = ''
+  // 默认勾最近 6 条（≈3 轮）—— 这就是「不选择则自动用最近对话」
+  pickedIds.value = pickable.value.slice(-6).map((t) => t.id)
+}
+
+// 选中的话 → 交给模型的格式；一条都没选就退回最近 6 条
+function selectedTurns() {
+  const ids = pickedIds.value
+  const pool = pickable.value.filter((t) => ids.includes(t.id))
+  const use = pool.length ? pool : pickable.value.slice(-6)
+  return use.map((t) => ({ role: t.role === 'ai' ? 'assistant' : 'user', content: t.text }))
+}
+
+async function savePicked() {
+  const turns = selectedTurns()
+  if (!turns.length) {
+    saveNote.value = { tone: 'warn', text: '还没什么可记的，先说两句今天的事吧。' }
+    return
+  }
+  saveNote.value = { tone: 'busy', text: '正在把这几句整理成一篇…' }
+  const item = await writeDiary(turns, { force: true, quiet: true, aiCover: artUrl.value })
+  if (item) {
+    pickOpen.value = false
+    artUrl.value = ''
+  }
+}
+
+// 「画张图」：用选中的（或最近的）对话让小橘画一张，画好先给用户看，
+// 满意再点「连同这张记成一篇」—— 那张图会成为这条记忆的封面。
+async function drawArt() {
+  if (artBusy.value) return
+  if (!imageReady()) {
+    saveNote.value = { tone: 'warn', text: 'AI 生图现在是关的（管理员限制或服务端没配密钥），画不了。' }
+    return
+  }
+  const turns = selectedTurns()
+  if (!turns.length) {
+    saveNote.value = { tone: 'warn', text: '先跟小橘聊两句，我才知道画什么。' }
+    return
+  }
+  artBusy.value = true
+  saveNote.value = { tone: 'busy', text: '小橘正在画，大概十几秒…' }
+  try {
+    const said = turns
+      .filter((t) => t.role === 'user')
+      .map((t) => t.content)
+      .join('；')
+    const content = turns
+      .map((t) => `${t.role === 'user' ? '我' : '小橘'}：${t.content}`)
+      .join('\n')
+      .slice(0, 1200)
+    const r = await cloudApi.aiCover({ title: said.slice(0, 40), content })
+    if (!r || !r.cover) throw new Error('没画出来')
+    artUrl.value = r.cover
+    saveNote.value = { tone: 'ok', text: '画好了，看看像不像。不满意可以换一张。' }
+  } catch (e) {
+    const msg = String((e && e.message) || '')
+    // 额度/权限类提示照原样给用户（"今日额度已用完"比"失败了"有用得多）
+    saveNote.value = {
+      tone: 'err',
+      text: /额度|限制|频繁|密钥/.test(msg) ? msg : '这次没画出来，等会儿再试一次。',
+    }
+  } finally {
+    artBusy.value = false
+  }
+}
+
+async function saveArt() {
+  const turns = selectedTurns()
+  if (!turns.length) return
+  saveNote.value = { tone: 'busy', text: '正在整理成一篇，带上这张图…' }
+  const item = await writeDiary(turns, { force: true, quiet: true, aiCover: artUrl.value })
+  if (item) {
+    artUrl.value = ''
+    pickOpen.value = false
+  }
+}
+
+// 「翻翻旧事」：拿刚才聊的内容去记忆库做语义检索，把最像的几条以卡片贴回聊天。
+// 为什么值得单独一个按钮：用户经常记得"我好像写过这件事"却搜不到准确词。
+async function recallOld() {
+  if (recallBusy.value) return
+  const turns = selectedTurns()
+  const q = turns
+    .filter((t) => t.role === 'user')
+    .map((t) => t.content)
+    .join(' ')
+    .trim()
+  if (q.length < 2) {
+    saveNote.value = { tone: 'warn', text: '先跟小橘说两句话，我拿它去记忆库里比一比。' }
+    return
+  }
+  recallBusy.value = true
+  try {
+    const r = await cloudApi.semanticSearch({ q: q.slice(0, 120) })
+    if (r && r.disabled) {
+      saveNote.value = { tone: 'warn', text: '服务端没配语义检索的密钥，这会儿只能按字面搜。' }
+      return
+    }
+    const ids = ((r && r.ids) || []).slice(0, 3)
+    if (!ids.length) {
+      push({ role: 'ai', text: '我翻了翻记忆库，好像还没写过相关的事。' })
+      void scrollEnd()
+      return
+    }
+    // 逐条取详情：某一条取不到（被删/没权限）不影响其它几条
+    const found = []
+    for (const id of ids) {
+      try {
+        const d = await cloudApi.itemDetail({ id })
+        if (d) {
+          found.push({
+            id: d.id,
+            title: d.title || '',
+            summary: String(d.content || '').replace(/\s+/g, ' ').slice(0, 36),
+          })
+        }
+      } catch {
+        /* 跳过这一条 */
+      }
+    }
+    if (!found.length) {
+      push({ role: 'ai', text: '像是有相关的，可这会儿打不开那几条。' })
+    } else {
+      push({ role: 'memories', items: found })
+      push({ role: 'ai', text: `翻到 ${found.length} 条可能相关的，点开看看是不是这段？` })
+    }
+    void scrollEnd()
+  } catch {
+    saveNote.value = { tone: 'err', text: '这次没翻成，等会儿再试。' }
+  } finally {
+    recallBusy.value = false
+  }
 }
 
 // 收起 = 「写下来并提醒」：先关面板，再后台写，写好了推一条消息（会持久化，下次打开还在）
@@ -699,6 +964,8 @@ async function send(preset) {
     let reply
     // 每次发送前探测一次服务端 AI 状态(已配置密钥且已登录才算可用)
     await refreshAiStatus()
+    // 顺手刷一下「画张图」按钮的可用状态（管理员刚关了生图 / 刚配好密钥）
+    canDraw.value = imageReady()
     if (deepSeekReady()) {
       // 只带最近 HISTORY_WINDOW 轮对话, 避免上下文与 token 成本随聊天无限增长
       const history = messages.value
@@ -1098,6 +1365,9 @@ async function loadPet() {
 // 组件挂载时先读权限设置, 再按权限加载用户记忆; 会话随登录账号切换
 onMounted(async () => {
   await loadAiPerms()
+  // 一打开就探一次 AI 能力：「画张图」按钮要据此决定亮还是灰。
+  // 原来只在发消息前才探测，用户先点按钮会得到一句"生图是关的"的误判。
+  void syncDrawPermission()
   loadPet()
   await resetForUser(auth.user?.id || 0)
 })
@@ -1381,37 +1651,50 @@ watch(
 }
 
 /* 记忆卡片行 */
+/* 记忆卡片：竖排一行一条（横向并排时每条只有 ~90px，标题都放不下）。
+   左边小缩略图、右边标题 + 摘要，点一下打开那条记忆。 */
 .mem-row {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding-left: 38px;
 }
 
 .mem-card {
-  flex: 1;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 5px 5px 4px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
   border-radius: 10px;
   background: #fff;
   box-shadow: 0 4px 10px rgba(120, 90, 60, 0.1);
 }
 
+.mem-card.link {
+  cursor: pointer;
+  transition: background 0.16s;
+}
+
+.mem-card.link:hover {
+  background: #fdf6ea;
+}
+
 .mem-thumb {
-  width: 100%;
-  aspect-ratio: 4 / 3;
+  flex: none;
+  width: 44px;
+  height: 44px;
   border-radius: 7px;
 }
 
 .mem-cap {
-  font-size: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
   color: #5c4f45;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-/* 起手式：四个小胶囊，点一下直接把这句话当成用户消息发出去。
-   比写「你可以这样问」的说明文字有效 —— 让人先看到一句现成的话。 */
-/* 上次没记完的对话：一条居中的询问卡，放在起手式上方，不抢聊天气泡的位置 */
+/* 上次没记完的对话：一条居中的询问卡，放在功能条上方，不抢聊天气泡的位置 */
 .ai-diary-ask {
   margin: 0 10px 8px;
   padding: 10px 12px;
@@ -1456,8 +1739,293 @@ watch(
   background: #ef9a26;
 }
 
-.ai-starters {
+/* 三个功能入口：等宽三列一行放下（图标 + 两三个字），窄屏也不换行 */
+.ai-tools {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
   padding: 0 10px 8px;
+}
+
+.ai-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 6px;
+  border: 1px solid #f0d9c4;
+  border-radius: 11px;
+  background: rgba(255, 251, 245, 0.95);
+  color: #8c6a4e;
+  font-size: 12.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+
+.ai-tool svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ai-tool span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ai-tool:hover:not(:disabled) {
+  background: #ffeede;
+  border-color: #f0bc92;
+  color: #cf7434;
+}
+
+.ai-tool:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* 当前展开着选段面板 */
+.ai-tool.act {
+  background: #fdeedd;
+  border-color: #f0bc92;
+  color: #cf7434;
+}
+
+/* 没有生图权限：只是变淡，仍可点 —— 点了会告诉用户为什么画不了 */
+.ai-tool.off {
+  opacity: 0.55;
+}
+
+.ai-tool:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 画好的插画 */
+.ai-art {
+  margin: 0 10px 8px;
+  padding: 6px;
+  border: 1px solid #eddfc9;
+  border-radius: 12px;
+  background: #fffdf8;
+}
+
+.ai-art img {
+  display: block;
+  width: 100%;
+  /* 面板本身高度有限（桌面 72%、手机 68%），图太高会把聊天区挤没 */
+  height: clamp(84px, 21vh, 168px);
+  border-radius: 8px;
+  background: #f4ece1;
+  object-fit: cover;
+}
+
+.at-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px 1px;
+}
+
+.at-foot .at-go {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #ffb27a, #f6a45c);
+  color: #fff;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.at-foot .at-go:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.at-foot button:not(.at-go) {
+  flex: none;
+  padding: 6px 9px;
+  border: 1px solid #eadcc8;
+  border-radius: 8px;
+  background: #fff;
+  color: #8c6a4e;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.at-foot .at-x {
+  width: 24px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* 选段面板：勾哪几句进这篇记忆 */
+.ai-pick {
+  margin: 0 10px 8px;
+  overflow: hidden;
+  border: 1px solid #eddfc9;
+  border-radius: 12px;
+  background: #fffdf8;
+}
+
+.pk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid #f2e6d4;
+  background: #fdf6ea;
+  color: #7a5c3e;
+  font-size: 12.5px;
+}
+
+.pk-head b {
+  flex: none;
+  font-weight: 600;
+}
+
+.pk-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #a98d6c;
+  font-size: 12px;
+}
+
+.pk-head .pk-all,
+.pk-head .pk-x {
+  flex: none;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: #a4772f;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pk-list {
+  /* 面板高度有限，列表按视口给个上限，别把聊天区顶没了 */
+  max-height: clamp(84px, 22vh, 200px);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.pk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 7px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pk-row:hover {
+  background: #fdf6ea;
+}
+
+.pk-row.on {
+  border-color: #f2dcc0;
+  background: #fff6ea;
+}
+
+.pk-tick {
+  position: relative;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border: 1.5px solid #d8c3a6;
+  border-radius: 4px;
+  background: #fff;
+}
+
+.pk-row.on .pk-tick {
+  border-color: #f0a24a;
+  background: #f0a24a;
+}
+
+.pk-row.on .pk-tick::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 4px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(42deg);
+}
+
+.pk-who {
+  flex: none;
+  margin-top: 1px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-style: normal;
+  line-height: 1.5;
+}
+
+.pk-who.user {
+  background: #e8f0ff;
+  color: #5b7bb5;
+}
+
+.pk-who.ai {
+  background: #fdead2;
+  color: #b5772f;
+}
+
+.pk-text {
+  display: -webkit-box;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: #6e5b49;
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.pk-empty {
+  margin: 10px;
+  color: #a98d6c;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.pk-foot {
+  padding: 6px 8px 8px;
+  border-top: 1px solid #f2e6d4;
+}
+
+.pk-go {
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #ffb27a, #f6a45c);
+  color: #fff;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pk-go:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* 自动保存的常驻状态条：夹在起手式和输入框之间，一直看得见。
@@ -1557,44 +2125,28 @@ watch(
   }
 }
 
-/* 2×2 网格而不是 flex-wrap：四条长短不一，wrap 会排成 3+1，看着像漏了一个 */
-.ai-starter-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.ai-starter {
-  padding: 7px 12px;
-  border: 1px solid #f0d9c4;
-  border-radius: 999px;
-  background: rgba(255, 251, 245, 0.95);
-  color: #8c6a4e;
-  font-size: 12.5px;
-  line-height: 1.2;
-  cursor: pointer;
-  transition: background 0.16s, border-color 0.16s, color 0.16s;
-}
-
-.ai-starter:hover {
-  background: #ffeede;
-  border-color: #f0bc92;
-  color: #cf7434;
-}
-
-.ai-starter:active {
-  transform: scale(0.97);
-}
-
-/* 手机上气泡没有左侧头像缩进，起手式跟着贴边；四个胶囊排成两行 */
+/* 手机上气泡没有左侧头像缩进，功能条跟着贴边；三个按钮仍是一行，字号收一点 */
 @media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
-  .ai-starters {
+  .ai-tools {
     padding: 0 8px 6px;
   }
 
-  .ai-starter {
+  .ai-tool {
+    gap: 4px;
+    padding: 6px 4px;
     font-size: 11.5px;
-    padding: 6px 8px;
+  }
+
+  .ai-pick,
+  .ai-art,
+  .ai-savenote {
+    margin-right: 8px;
+    margin-left: 8px;
+  }
+
+  /* 手机上整块面板只有 ~560px：列表再高，聊天区就剩两行了（实测 86px） */
+  .pk-list {
+    max-height: 132px;
   }
 }
 
