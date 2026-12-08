@@ -44,6 +44,17 @@
           {{ followed ? '已关注 ✓' : '+ 关注' }}
         </button>
         <button type="button" class="ghost" @click="$emit('space', author)">记忆空间</button>
+        <!-- 串门：直接进 TA 的 3D 房间（只读）。和「记忆空间」（2D 只读列表）并列，
+             用图标按钮省宽度 —— 四个文字按钮在 320px 的卡里会挤成一团。 -->
+        <button
+          type="button"
+          class="ghost ac-3d"
+          title="进入 TA 的 3D 房间"
+          aria-label="进入 TA 的 3D 房间"
+          @click="$emit('room', author)"
+        >
+          🏠
+        </button>
         <button type="button" class="ghost" @click="$emit('dm', author)">发私信</button>
       </div>
     </div>
@@ -57,7 +68,7 @@ import { computed, ref } from 'vue'
 const props = defineProps({
   author: { type: Object, required: true },
 })
-const emit = defineEmits(['close', 'follow', 'dm', 'space'])
+const emit = defineEmits(['close', 'follow', 'dm', 'space', 'room'])
 
 const followed = ref(!!props.author.followed)
 
@@ -250,5 +261,12 @@ const coverStyle = computed(() => ({
   background: #fff;
   box-shadow: inset 0 0 0 1px #eadfd2;
   color: #8a7a6d;
+}
+
+/* 「进 3D 房间」的图标按钮：宽度收到和文字按钮接近，热区仍按 ≥34px 撑开 */
+.ac-foot button.ac-3d {
+  padding: 7px 10px;
+  font-size: 15px;
+  line-height: 1.2;
 }
 </style>

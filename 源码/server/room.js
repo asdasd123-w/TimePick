@@ -62,22 +62,51 @@ const clampZ = (v) => clamp(v, -ROOM_HALF_Z, ROOM_HALF_Z)
 // 床头朝墙同理：床头在局部 -z，Ry(θ)(0,0,-1) = (-sinθ,0,-cosθ) 要等于墙外法线 n，
 // 于是 θ = atan2(-n.x, -n.z)。
 
-/** 家具最终尺寸（米）= glb 原始尺寸 × FurnitureSpec 缩放。
- *  必须与 `sg3d/assets/scripts/core/FurnitureSpec.ts` 的注释表一致，改一处要同步改另一处。 */
+/**
+ * 家具的**实际世界尺寸** = glb 包围盒 × `FurnitureSpec.ts` 的 USER_SCENE_SCALE。
+ *
+ * ★★ 这是全文件唯一的尺寸来源，桌面装箱 / 柜格宽度 / 落地避让都用它。
+ *    早先这张表还停留在「所有家具都缩 0.34」的年代，后来用户把电脑放大到 0.8、
+ *    书包放大到 0.6，表却没跟着改 —— 于是:
+ *      · 显示器实际 0.634 宽，表里写 0.27 → 两台电脑判成不冲突，直接叠在一起；
+ *      · 桌面按 0.27 排布，7 件全挤上 1.9 宽的桌面，视觉就是"糊成一坨"。
+ *    现在的数值是离线解析 glb 的 POSITION 包围盒 × 缩放得到的，改模型/改缩放必须一起改这里。
+ *    （解析脚本：E:/ai工作目录/timeick_data/glb_dims.mjs）
+ *
+ *   glb 原始尺寸                    × 缩放 = 世界尺寸
+ *   computer   0.793×0.488×0.794    × 0.80 = 0.634×0.390×0.635
+ *   schoolbag  0.700×0.824×0.707    × 0.60 = 0.420×0.494×0.424
+ *   tableLamp  0.803×1.109×0.799    × 0.34 = 0.273×0.377×0.272
+ *   record     0.796×0.624×0.792    × 0.34 = 0.271×0.212×0.269
+ *   cup        1.005×0.686×0.713    × 0.34 = 0.342×0.233×0.242
+ *   camera_my  1.001×0.278×0.975    × 0.34 = 0.340×0.095×0.332
+ *   diary      0.720×0.179×0.967    × 0.34 = 0.245×0.061×0.329
+ *   greenbook  0.657×0.144×0.999    × 0.34 = 0.223×0.049×0.340
+ *   yellowbook 0.654×0.134×1.000    × 0.34 = 0.223×0.046×0.340
+ */
 const FURNITURE_SIZE = {
-  bed: [0.24, 0.15, 0.34],
-  desk: [0.33, 0.19, 0.17],
-  chair: [0.2, 0.23, 0.11],
-  cabinet: [0.19, 0.36, 0.08],
-  computer: [0.27, 0.17, 0.27],
-  record: [0.27, 0.21, 0.27],
-  schoolbag: [0.24, 0.28, 0.24],
-  tableLamp: [0.27, 0.38, 0.27],
-  camera_my: [0.34, 0.1, 0.33],
-  cup: [0.34, 0.23, 0.24],
-  diary: [0.24, 0.06, 0.33],
-  greenbook: [0.22, 0.05, 0.34],
-  yellowbook: [0.22, 0.05, 0.34],
+  bed: [0.235, 0.146, 0.336],
+  desk: [0.326, 0.193, 0.173],
+  chair: [0.204, 0.434, 0.216],
+  cabinet: [0.187, 0.36, 0.076],
+  computer: [0.634, 0.39, 0.635],
+  record: [0.271, 0.212, 0.269],
+  schoolbag: [0.42, 0.494, 0.424],
+  tableLamp: [0.273, 0.377, 0.272],
+  camera_my: [0.34, 0.095, 0.332],
+  cup: [0.342, 0.233, 0.242],
+  diary: [0.245, 0.061, 0.329],
+  greenbook: [0.223, 0.049, 0.34],
+  yellowbook: [0.223, 0.046, 0.34],
+}
+
+/** 某件家具绕 Y 旋转 rotDeg 后的水平投影跨度（世界单位） */
+function rotatedSpan(furniture, rotDeg) {
+  const s = FURNITURE_SIZE[furniture] || [0.3, 0.3, 0.3]
+  const a = (rotDeg * Math.PI) / 180
+  const c = Math.abs(Math.cos(a))
+  const sn = Math.abs(Math.sin(a))
+  return { w: s[0] * c + s[2] * sn, d: s[0] * sn + s[2] * c }
 }
 
 /**
@@ -229,97 +258,132 @@ const SLOT_FIT = {
 // ---------------------------------------------------------------------------
 // 承托关系：柜子里放书、桌子上放电脑台灯
 // ---------------------------------------------------------------------------
-const DESK_CAP = 6 // 一张桌子最多压几件小东西（桌面 1.2×0.64，摆 6 件约 0.3 的小东西并不挤）
-
 /**
- * 各家具在支撑面上的「有效占地半径」（米），**分横向 rx / 纵向 rz**。
+ * 桌面 / 柜子隔板的**真实几何**（世界单位，和 FURNITURE_SIZE 同一套）。
  *
- * ★ 不等于外壳的一半 —— 外壳尺寸见 FURNITURE_SIZE，但：
- *   台灯 0.36 宽那是灯罩，底座其实很小；杯子 0.25 宽是杯身含把手，落在桌面上只占一小圈；
- *   显示器 0.67 深是**屏幕立起来**的深度，真正占桌面的是那块薄底座（约 0.2 深）。
- *   按外壳算的话，「显示器 + 台灯」永远放不上 1.2×0.64 的桌面（实测怎么摆都冲突）。
+ * ★ 这里以前是「候选点表 + 手写占地半径」，两个毛病：
+ *   ① 半径是拿旧尺寸估的（电脑按 0.27 宽算，实际 0.63），判"不重叠"于是全叠上去；
+ *   ② 候选点固定 16 个，没有"装不下就换地方"的概念，桌面一满就往桌上硬压。
+ *   现在改成**真正的矩形装箱**：按每件家具的实际投影找空位，装不下就退到柜子/地上。
+ *   这样无论房间里有几件东西，都不会出现"两件穿在一起"。
  */
-const FOOTPRINT = {
-  computer: { rx: 0.12, rz: 0.08 },
-  record: { rx: 0.15, rz: 0.14 },
-  tableLamp: { rx: 0.13, rz: 0.13 },
-  cup: { rx: 0.09, rz: 0.09 },
-  diary: { rx: 0.16, rz: 0.11 },
-  greenbook: { rx: 0.15, rz: 0.11 },
-  yellowbook: { rx: 0.15, rz: 0.11 },
-  camera_my: { rx: 0.12, rz: 0.12 },
-  schoolbag: { rx: 0.13, rz: 0.13 },
-}
-const DEFAULT_FOOT = { rx: 0.14, rz: 0.14 }
-
-/**
- * 桌面候选点（**书桌局部坐标**，会随书桌朝向一起转）。
- * 书桌 1.92 × 1.02（用户场景单位），半宽 0.96 / 半深 0.51，候选点排在这之内。
- * 顺序即优先级：越靠前越"好位"—— 大件先占中央，小件往后排。
- */
-const DESK_GRID = [
-  [0, 0],
-  [-0.35, 0],
-  [0.35, 0],
-  [-0.7, 0],
-  [0.7, 0],
-  [-0.35, -0.3],
-  [0.35, -0.3],
-  [-0.7, -0.3],
-  [0.7, -0.3],
-  [0, 0.3],
-  [-0.35, 0.3],
-  [0.35, 0.3],
-  [-0.7, 0.3],
-  [0.7, 0.3],
-  [0, -0.42],
-  [0, 0.42],
-]
-
-/** 在桌面上找一个不与已摆物件冲突的候选点；没有就返回 null（该件只能落地） */
-function findDeskSpot(desk, furniture) {
-  const r = FOOTPRINT[furniture] || DEFAULT_FOOT
-  for (const c of DESK_GRID) {
-    // 分轴矩形判重叠：桌上摆的都是平贴的物件，用欧氏距离会误判斜着挨着的两个
-    const hit = desk._slots.some(
-      (u) => Math.abs(u.x - c[0]) < u.rx + r.rx + 0.04 && Math.abs(u.z - c[1]) < u.rz + r.rz + 0.04,
-    )
-    if (!hit) return { spot: c, r }
-  }
-  return null
-}
-
 const SURFACES = {
   desk: {
-    // ★ 桌面真实高度 = 0.51(原始) × 1.25(缩放) = **0.6375**，不是包围盒总高 0.71。
-    //   离线解析 desk.glb 的顶点密度：y=0.51 那层顶点数最多(2497)，就是桌面。
-    //   之前用 0.71，等于桌上所有东西都浮空 7 厘米（肉眼可见"悬在上面"）。
-    top: 1.02, // desk.glb 桌面 y=0.51 × 家具缩放 2
-    // 台灯/杯子/相机这类"底座小"的东西不限位置（走网格找空位）；
-    // 显示器/唱片机这类"占地方"的优先用桌面的中央位。见 FOOTPRINT / DESK_GRID。
-    slots: null,
+    // desk.glb 0.959×0.569×0.508，场景缩放 2 → 1.918×1.138×1.016。
+    // 桌面在 y=0.51（顶点密度峰）×2 = 1.02，就是下面这个 top。
+    top: 1.02,
+    w: 1.90, // 可用台面（比外壳略收，桌沿有一圈挡板）
+    d: 1.00,
+    margin: 0.02, // 离台面边缘至少留这么多，东西不会"悬在桌沿外"
+    gap: 0.03, // 物件之间的最小空隙
   },
   cabinet: {
-    // 书是"塞进隔板"，不是"放柜顶"。
-    // ★ 隔板高度是实测的：cabinet.glb 的 y 层顶点峰值在
-    //   0.06(柜底) / 0.31 / 0.49 / 0.66 / 0.84 / 1.06(柜顶)，×1.3 后就是下面这些板面。
-    //   去掉最底(0.078)和最顶(1.378，柜顶板)——底下是柜体，顶上会挡视线。
-    //
-    // ★ 为什么柜里的书要用 scale 0.5（SHELF_BOOK_SCALE）：
-    //   柜内腔只有 0.26 深、层间距只有 0.22 高，而书本平躺是 0.36×0.48。
-    //   平躺穿柜子、竖起来（tilt 90°）穿上一层隔板 —— 两条路都走不通。
-    //   所以柜里的书按小一号摆：0.18×0.045×0.24，正好塞进内腔（深度 0.24 < 0.26）。
-    //   每层能放 3 本（柜内宽 0.71，0.18×3 + 间隙 够）。
+    // cabinet.glb 0.549×1.060×0.224 × 2 = 1.098×2.120×0.448。
+    // 隔板板面（顶点密度峰 0.31/0.49/0.66 × 2）—— 去掉最底的柜体和最顶的顶板。
     shelf: {
-      levels: [0.62, 0.98, 1.32], // cabinet.glb 隔板 0.31/0.49/0.66 × 缩放 2
-      xs: [[-0.22, 0], [0, 0], [0.22, 0]],
+      levels: [0.62, 0.98, 1.32],
+      innerW: 0.94, // 柜内净宽（柜宽 1.098 减去两侧板）
+      innerD: 0.36, // 柜内净深（柜深 0.448 减去背板与门）
+      levelGap: 0.36, // 层间距（相邻隔板的高差）
+      gap: 0.04,
     },
   },
 }
-/** 塞进书架隔板的书要缩小一号（见上面 shelf 的说明） */
+
+/**
+ * 桌面上「场景自带、不归我们摆」的占位。
+ * 书桌右端本来就摆着一盆落地吊钟花（FIXED_POS 里的 flower_tow，x=-1.81 / z=-3.08），
+ * 不把它标出来的话，杯子/台灯会直接压进花盆里 —— 截图里那团"挤在一起"就有它。
+ * 坐标是**书桌局部坐标**（书桌中心 -2.38/-3.10，rot 0），r 取花盆底座的半径。
+ */
+const DESK_STATICS = [{ x: 0.57, z: 0.02, r: 0.16 }]
+
+/**
+ * 桌面某一行的「横向可用范围」。
+ * 桌面右端被场景自带的花盆压住（见 DESK_STATICS），一旦这一行的进深和花盆重叠，
+ * 右边界就得收到花盆左侧 —— 否则显示器/杯子会直接盖在花盆上。
+ */
+function deskRowX(r) {
+  const sp = SURFACES.desk
+  let xMin = -sp.w / 2 + sp.margin
+  let xMax = sp.w / 2 - sp.margin
+  for (const s of DESK_STATICS) {
+    if (!(s.z - s.r < r.z0 + r.h && s.z + s.r > r.z0)) continue
+    if (s.x > 0) xMax = Math.min(xMax, s.x - s.r - sp.gap)
+    else xMin = Math.max(xMin, s.x + s.r + sp.gap)
+  }
+  return { xMin, xMax, width: xMax - xMin }
+}
+
+/**
+ * 桌面按「行」装箱：从最里面一行往后排，每行的高度 = 这行第一件（最深那件）的进深，
+ * 后面的件只要不比它更深就并进这一行。返回 { r, w, d }，放不下返回 null。
+ *
+ * ★ 为什么不再用"逐点扫描"：扫描出来的结果是"所有东西都贴着桌面后沿排成一条线"
+ *   （前排空着），视觉上仍然是"挤在一排"。按行装箱后，一行满了才往桌前开新行，
+ *   后排显示器、前排杯子的桌面才像真的被人摆过。
+ */
+function deskRowFor(desk, furniture) {
+  const sp = SURFACES.desk
+  const { w, d } = rotatedSpan(furniture, desk.rot_y)
+  const maxD = sp.d - sp.margin * 2
+  if (d > maxD) return null
+  if (!desk._rows) desk._rows = []
+
+  // ① 并进已有的行（行高够、宽度够）
+  for (const r of desk._rows) {
+    if (d > r.h + 0.04) continue
+    const { width } = deskRowX(r)
+    const need = (r.items.length ? sp.gap : 0) + w
+    if (r.used + need > width + 1e-6) continue
+    return { r, w, d }
+  }
+  // ② 开新行（贴着上一行的前缘）
+  const last = desk._rows[desk._rows.length - 1]
+  const z0 = last ? last.z0 + last.h + sp.gap : -maxD / 2
+  if (z0 + d > maxD / 2 + 1e-6) return null
+  const r = { z0, h: d, items: [], used: 0 }
+  if (w > deskRowX(r).width + 1e-6) return null
+  desk._rows.push(r)
+  return { r, w, d }
+}
+
+/**
+ * 把每一行里的东西**按整行居中**摆开（行内顺序就是放上来的先后）。
+ * 每件都贴着自己那一行的"后沿"对齐（z0 + 自身进深/2），浅件不会吊在行中间。
+ * 纯函数，同样的输入必得同样的坐标（planSpace 幂等靠这个）。
+ */
+function centerDeskRows(hosts) {
+  const sp = SURFACES.desk
+  for (const desk of hosts) {
+    if (desk.furniture !== 'desk' || !desk._rows) continue
+    for (const r of desk._rows) {
+      if (!r.items.length) continue
+      const total = r.items.reduce((a, it) => a + it.w, 0) + sp.gap * (r.items.length - 1)
+      const { xMin, xMax } = deskRowX(r)
+      let cur = (xMin + xMax) / 2 - total / 2
+      for (const it of r.items) {
+        const off = localToWorld(cur + it.w / 2, r.z0 + it.d / 2, desk.rot_y)
+        it.row.x = +(desk.x + off.x).toFixed(2)
+        it.row.z = +(desk.z + off.z).toFixed(2)
+        cur += it.w + sp.gap
+      }
+    }
+  }
+}
+
+/** 塞进书架隔板的书不额外缩小（尺寸已经是 0.34 缩放后的真实尺寸） */
 const SHELF_BOOK_SCALE = 1
-/** 哪些家具能塞进书架隔板 */
+/** 书本类家具（判断"优先塞柜子"用） */
 const IN_SHELF = new Set(['diary', 'greenbook', 'yellowbook'])
+/**
+ * 允许进柜子的物体：书本 + 几件小型摆件。
+ *
+ * ★ 用**尺寸**卡，不靠心情：柜内净深 0.36、层净高 0.30 左右。
+ *   电脑（深 0.635）、书包（深 0.424）、台灯（高 0.377）塞进去必然穿板，
+ *   所以它们只能上桌或落地 —— 这也是截图里"柜子里塞了台相机和一堆书"的由来之一。
+ */
+const SHELF_OK = new Set([...IN_SHELF, 'cup', 'camera_my', 'record'])
 /**
  * 内容里出现这些词时，这本书**优先**往书架隔板上放（注意：只是排序优先级，
  * 不是准入条件 —— 所有书本类家具都能进柜子）。
@@ -403,7 +467,9 @@ function blockSlotsUnder(furniture, row, used, margin = 0.5) {
   // 地毯这类"薄而平"的装饰要传 0 —— 它本身就是一个明确的边界，
   // 再加 0.5 会把地毯外一圈的好位置也误伤掉。
   const M = margin
-  for (const fs of FLOOR_SLOTS) {
+  // ★ 墙面槽位也要一起标记：小件落地时也会去拿贴墙槽位（见 pickSlot），
+  //   只标记中央槽位的话，书包会直接落到小柜 / 床脚正上方。
+  for (const fs of [...FLOOR_SLOTS, ...WALL_SLOTS]) {
     if (fs.x > b.minX - M && fs.x < b.maxX + M && fs.z > b.minZ - M && fs.z < b.maxZ + M) used.add(fs.id)
   }
 }
@@ -477,9 +543,15 @@ export function fixedPlacement() {
  */
 function pickSlot(used, furniture) {
   if (!BIG_FURNITURE.has(furniture)) {
-    for (const s of [...FLOOR_SLOTS, ...WALL_SLOTS]) {
-      if (!used.has(s.id)) return s
-    }
+    // ★ 小件落地优先**靠边**（离房间中心远的那格）。
+    //   以前取槽位表第一个，落到的是 (-1.5, -0.6) —— 房间正中央，
+    //   一个书包孤零零摆在空地中间像"掉了"，也挡小猫走动。
+    //   按到原点的距离降序排，稳定排序带 id 兜底，保证幂等。
+    const free = [...FLOOR_SLOTS, ...WALL_SLOTS].filter((s) => !used.has(s.id))
+    free.sort(
+      (a, b) => Math.hypot(b.x, b.z) - Math.hypot(a.x, a.z) || String(a.id).localeCompare(String(b.id)),
+    )
+    if (free.length) return free[0]
     return spiralPosition(used.size)
   }
   const fitPref = SLOT_FIT[furniture] || ['wide', 'deep']
@@ -833,68 +905,106 @@ async function planRoomPropAI(item) {
 }
 
 /**
- * 在**任意一个**还有空位的柜子隔板里找一个位子。
+ * 把一件东西塞进柜子隔板，返回摆放行；没有空位 / 尺寸不合返回 null。
  *
- * ★ 为什么不是只找第一个柜子：场景里现在有**两个** cabinet（用户摆了两件）。
- *   老代码 `hosts.find(h => h.furniture === 'cabinet')` 永远返回第一个，
- *   第二个柜子从头到尾空着、东西全堆进第一个 —— 明明有 18 个隔板位却只用 9 个。
+ * ★ 两个柜子 + 三层是**轮着用**的（挑「这一层放得最少」的那层），不再死磕第一个柜子。
+ *   以前是"第一个柜子塞满 9 格才轮到第二个"，于是画面里：一个柜子挤成一坨、
+ *   另一个从头到尾空着 —— 用户说的「有的地方没东西，有的地方挤一起」。
+ *   现在 5 本书会分别落到 柜1L1 / 柜2L1 / 柜1L2 / 柜2L2 / 柜1L3，两个柜子都"有书"。
+ *
+ * ★ 每层沿**柜宽方向**从左往右装箱，宽度用真实尺寸累加（不是固定 0.22 一格）：
+ *   书 0.245 宽，旧格距 0.22 → 相邻两本必然叠 2.5 厘米，就是截图里那两本糊在一起的书。
  */
-function findCabinetShelf(hosts) {
-  const sh = SURFACES.cabinet.shelf
-  const cap = sh.levels.length * sh.xs.length
-  for (const h of hosts) {
-    if (h.furniture === 'cabinet' && h._slots.length < cap) return h
-  }
-  return null
-}
-
-/** 把一件东西塞进柜子隔板，返回摆放行；没有空位返回 null */
 function placeOnShelf(f, hosts) {
-  const h = findCabinetShelf(hosts)
-  if (!h) return null
+  if (!SHELF_OK.has(f.furniture)) return null
   const sh = SURFACES.cabinet.shelf
-  const n = h._slots.length
-  h._slots.push(n)
-  const li = Math.floor(n / sh.xs.length)
-  const xi = n % sh.xs.length
-  const w = localToWorld(sh.xs[xi][0], sh.xs[xi][1], h.rot_y)
-  return {
+  const size = FURNITURE_SIZE[f.furniture] || [0.3, 0.1, 0.3]
+  const [needW, needH, needD] = size
+  // 尺寸不合就别硬塞：柜内净深 0.36、层净高 0.30（层间距 0.36 减板厚）
+  if (needW > sh.innerW || needD > sh.innerD || needH > sh.levelGap - 0.06) return null
+
+  const cabinets = hosts.filter((h) => h.furniture === 'cabinet')
+  let best = null
+  for (let hi = 0; hi < cabinets.length; hi++) {
+    const h = cabinets[hi]
+    for (let li = 0; li < sh.levels.length; li++) {
+      const row = h._shelf ? h._shelf[li] : []
+      const used = row.reduce((a, r) => a + r.w + sh.gap, 0)
+      if (used + needW > sh.innerW + 1e-6) continue
+      // 件数最少的层最优先 → 层号小的优先 → 柜子靠前的优先（完全确定，保证幂等）
+      const score = row.length * 1000 + li * 10 + hi
+      if (!best || score < best.score) best = { h, li, row, used, score }
+    }
+  }
+  if (!best) return null
+
+  const row = {
     ...f,
-    x: +(h.x + w.x).toFixed(2),
-    y: sh.levels[li],
-    z: +(h.z + w.z).toFixed(2),
-    rot_y: h.rot_y,
+    // x/z 先用柜子中心占位，等这一层装完之后由 centerShelves() 统一按整层居中回填
+    x: best.h.x,
+    y: sh.levels[best.li],
+    z: best.h.z,
+    rot_y: best.h.rot_y,
     scale: SHELF_BOOK_SCALE,
     support: 'cabinet',
     reason: RULE_REASON, // reason 是「自动生成」标记；摆在哪由 support 表达（见 repair 的筛选条件）
   }
+  if (!best.h._shelf) best.h._shelf = sh.levels.map(() => [])
+  best.h._shelf[best.li].push({ w: needW, row })
+  return row
 }
 
 /**
- * 把一件东西放到桌面，返回摆放行；放不下返回 null。
+ * 把每个柜子每一层的东西**按整层居中**排开。
  *
- * allowFull=true（电脑/书包专用）：桌面候选点全被占了也要硬放上去 ——
- * 这两件"只可以放桌子上"，宁可和别的东西挤一点，也不能掉到地上或塞进柜子。
+ * ★ 为什么不在 placeOnShelf 里就算好：一件件从左往右累加的话，一层只放一本书时
+ *   书会贴在柜子最左边，右边空一大片 —— 截图里就是"柜子里东西都挤在左半边"。
+ *   先收集整层、最后再统一居中，一层 1 本就在正中间，3 本就是均匀三格。
+ * 纯函数：同样的输入必然得到同样的坐标（保证 planSpace 幂等）。
  */
-function placeOnDesk(f, hosts, allowFull) {
+function centerShelves(hosts) {
+  const sh = SURFACES.cabinet.shelf
+  for (const h of hosts) {
+    if (h.furniture !== 'cabinet' || !h._shelf) continue
+    for (const items of h._shelf) {
+      if (!items.length) continue
+      const total = items.reduce((a, it) => a + it.w, 0) + sh.gap * (items.length - 1)
+      let cur = -total / 2
+      for (const it of items) {
+        const off = localToWorld(cur + it.w / 2, 0, h.rot_y)
+        it.row.x = +(h.x + off.x).toFixed(2)
+        it.row.z = +(h.z + off.z).toFixed(2)
+        cur += it.w + sh.gap
+      }
+    }
+  }
+}
+
+/**
+ * 把一件东西放到桌面，返回摆放行；桌面真的排不下了返回 null（交给柜子/落地）。
+ *
+ * ★ 不再有 allowFull 的"硬塞"分支：宁可让第 5 件东西落到地上，也不让两件穿在一起。
+ *   x/z 先占位，等一整轮摆完由 centerDeskRows() 按整行居中统一回填。
+ */
+function placeOnDesk(f, hosts) {
   const desk = hosts.find((h) => h.furniture === 'desk')
   if (!desk) return null
-  if (!allowFull && desk._slots.length >= DESK_CAP) return null
-  let found = findDeskSpot(desk, f.furniture)
-  if (!found && allowFull) found = { spot: DESK_GRID[0], r: FOOTPRINT[f.furniture] || DEFAULT_FOOT }
-  if (!found) return null
-  desk._slots.push({ x: found.spot[0], z: found.spot[1], rx: found.r.rx, rz: found.r.rz })
-  const w = localToWorld(found.spot[0], found.spot[1], desk.rot_y)
-  return {
+  const slot = deskRowFor(desk, f.furniture)
+  if (!slot) return null
+  const row = {
     ...f,
-    x: +(desk.x + w.x).toFixed(2),
+    x: desk.x,
     y: SURFACES.desk.top,
-    z: +(desk.z + w.z).toFixed(2),
+    z: desk.z,
     rot_y: desk.rot_y, // 跟着宿主转，才像"摆在这张桌上"
     scale: 1,
     support: 'desk',
     reason: RULE_REASON,
   }
+  const need = (slot.r.items.length ? SURFACES.desk.gap : 0) + slot.w
+  slot.r.items.push({ w: slot.w, d: slot.d, row })
+  slot.r.used += need
+  return row
 }
 
 // ---------------------------------------------------------------------------
@@ -926,13 +1036,22 @@ export function planSpace(items) {
 
   const used = new Set()
   const out = []
-  const hosts = [] // 可当支撑面的家具（含它们各自的朝向与已用槽位计数）
+  const hosts = [] // 可当支撑面的家具（含它们各自的朝向与已占位置）
+
+  /** 把一件家具登记成承托宿主：桌面带"行"，柜子带"每层已用宽度" */
+  const asHost = (row) => {
+    if (row.furniture === 'desk') row._rows = []
+    if (row.furniture === 'cabinet') {
+      row._shelf = SURFACES.cabinet.shelf.levels.map(() => [])
+    }
+    return row
+  }
 
   // 第 0 轮：场景固定家具（床 / 书桌 / 椅子 / 书柜）。
   // 它们不来自记忆，但要先把槽位占住、并把书柜登记成承托宿主（书要放进它的隔板），
   // 否则记忆家具会把这些位置抢走，或者书找不到柜子放。
   for (const fx of fixedPlacement()) {
-    const row = { ...fx, _slots: [] }
+    const row = asHost({ ...fx, _slots: [] })
     // 地毯：不加余量，按它的实际占地把槽位全部标记掉（「地毯上不可以放物品」）
     blockSlotsUnder(fx.furniture, row, used, fx.furniture === 'carpet' ? 0 : 0.5)
     if (SURFACES[fx.furniture]) hosts.push(row)
@@ -962,25 +1081,25 @@ export function planSpace(items) {
       scale: 1,
       support: '',
       reason: '按标题与内容自动摆放',
-      _slots: [], // 桌面上已占用的点 [{x, z, r}]（临时字段，不入库）
+      _slots: [], // 桌面上已占用的点（临时字段，不入库）
     }
     out.push(row)
-    if (SURFACES[f.furniture]) hosts.push(row)
+    if (SURFACES[f.furniture]) hosts.push(asHost(row))
     blockSlotsUnder(f.furniture, row, used)
   }
 
   // 第二轮：小件。
   //
-  // ★ 要按"谁更该占这个位置"显式排序，处理两类抢占：
-  //   ① 桌面：早先谁先来谁占，一件日记本会抢走桌面中央那个最好的位置，
-  //      后面真正典型的桌面物件（显示器/台灯）反而摆不上去、只能掉在地上。
-  //      现在按 DESK_PRIORITY 排，显示器优先占中央。
-  //   ② 书架：书本类先试隔板（它们在隔板和桌面上都能待，但隔板才是书该待的地方），
-  //      所以排在最后 —— 隔板满了才轮到它们去桌面/落地。
+  // ★ 排序就是"谁更该占这个位置"：
+  //   ① 电脑 / 书包最前 —— 它们只能在桌面上，桌面还得给它们留连续的大块空间；
+  //   ② 书本类其次 —— 第一选择是柜子隔板（隔板才是书该待的地方），内容像读书/笔记的更靠前；
+  //   ③ 其余小件（台灯 / 杯子 / 唱片 / 相机）最后，桌面挤不下就进柜子。
   const smalls = list.filter((x) => !BIG_FURNITURE.has(x.furniture))
-  const DESK_PRIORITY = ['computer', 'record', 'tableLamp', 'cup', 'camera_my', 'schoolbag']
+  // 深度大的先放：先占掉后沿那一条，浅件才能自然地并到它旁边
+  const DESK_PRIORITY = ['camera_my', 'tableLamp', 'record', 'cup']
   const rankOf = (f) => {
-    // 书本类整体排在最前（第一选择是书架隔板，不是桌面）；内容像读书/笔记的再往前一档
+    if (f.furniture === 'computer') return -45
+    if (f.furniture === 'schoolbag') return -44
     if (IN_SHELF.has(f.furniture)) return f.shelfable ? -20 : -10
     const i = DESK_PRIORITY.indexOf(f.furniture)
     return i < 0 ? 50 : i
@@ -1007,22 +1126,23 @@ export function planSpace(items) {
   }
 
   for (const f of ordered) {
-    // ① 电脑 / 书包：只允许摆在桌面上（不进柜子、不落地；桌面满了也硬放桌面）
+    // ① 电脑 / 书包：只允许摆在桌面上（不进柜子）
     if (DESK_ONLY.has(f.furniture)) {
-      const row = placeOnDesk(f, hosts, true)
+      const row = placeOnDesk(f, hosts)
       if (row) {
         out.push(row)
         continue
       }
-      // 房间里连书桌都没有（场景自带书桌, 正常不会发生）——只能落地兜底
+      // ★ 桌面真的排不下了（桌面上已经有别的大件）→ 落地。
+      //   以前这里会"硬放桌面"，结果两件东西直接穿在一起 —— 宁可放地上，也不能糊。
       dropToFloor(f)
       continue
     }
 
     // ② 书本类：优先塞进柜子隔板（隔板才是书该待的地方）
     let row = IN_SHELF.has(f.furniture) ? placeOnShelf(f, hosts) : null
-    // ③ 其次桌面
-    if (!row) row = placeOnDesk(f, hosts, false)
+    // ③ 其次桌面（按真实矩形找空位，挤不下就返回 null）
+    if (!row) row = placeOnDesk(f, hosts)
     // ④ 其余小件也可以进柜子 —— 需求：「柜子里面和桌子上都可以放东西」
     if (!row) row = placeOnShelf(f, hosts)
     if (row) {
@@ -1048,6 +1168,10 @@ export function planSpace(items) {
     r.z = pf.z
     r.rot_y = pf.rot_y
   }
+
+  // 桌面按整行居中、柜子隔板按整层居中（都是在全部摆完之后统一回填坐标）
+  centerDeskRows(hosts)
+  centerShelves(hosts)
 
   // 临时字段不出库
   for (const r of out) delete r._slots
@@ -1092,6 +1216,8 @@ function spaceItems(spaceId) {
               (SELECT GROUP_CONCAT(m.type) FROM memory_media m WHERE m.memory_id = i.id) AS media_types
          FROM memory_item i
         WHERE i.space_id = ?
+          -- 记忆胶囊没到开启时间就不该摆进房间（到点后第一次读布局会整间重排补上）
+          AND (i.unlock_at = 0 OR i.unlock_at <= ${Date.now()})
         ORDER BY i.created_at`,
     )
     .all(spaceId)
@@ -1235,18 +1361,159 @@ export async function replanSpace(uid, spaceId) {
   return db.prepare('SELECT * FROM room_prop WHERE space_id = ? ORDER BY id').all(spaceId)
 }
 
-// 取某空间的房间布局：返回 room 模型名 + 每件记忆的摆件与媒体信息。
-// 缺摆件行、或行里的坐标不是当前规则算出来的（老数据）时，整间重算一次 —— 幂等，顺带把
-// 「柜里放书 / 桌上放台灯」这类承托关系补齐。planning 是纯规则、不调 AI，进房间不会卡。
-export function getRoomLayout(spaceId, uid) {
+/**
+ * 库里存的摆位，和「当前规则算出来的」是否已经对不上。
+ *
+ * ★ 为什么需要它：摆位规则会跟着模型尺寸/用户反馈调整（这次的桌面装箱、柜格加宽就是），
+ *   而 getRoomLayout 原来只在"缺行"时重排 —— 于是老房间永远停在旧坐标上，
+ *   用户看到的就是"我这边明明改好了、线上还是挤在一起"。
+ *   现在进房间时比一次（planSpace 是纯同步的，13 件东西的开销可以忽略），
+ *   不一致就整间重排一次，之后就一直命中缓存。
+ */
+function layoutStale(spaceId, props) {
+  const items = spaceItems(spaceId)
+  if (!items.length) return false
+  const byItem = new Map(props.map((p) => [p.item_id, p]))
+  if (byItem.size < items.length) return true
+  const plan = planSpace(items)
+  for (const p of plan) {
+    const q = byItem.get(p.itemId)
+    if (!q) return true
+    if (q.furniture !== p.furniture || (q.support || '') !== (p.support || '')) return true
+    if (
+      Math.abs(q.x - p.x) > 0.005 ||
+      Math.abs(q.y - p.y) > 0.005 ||
+      Math.abs(q.z - p.z) > 0.005 ||
+      Math.abs(q.rot_y - p.rot_y) > 0.5
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * 串门（参观别人的房间）：定位"要进哪一间"。
+ *
+ * 入参二选一：
+ *   · spaceId —— 从广场帖子的 space_id 精确进入那条记忆所在的岛（首选，语义最准）；
+ *   · userId  —— 只知道人、不知道岛时，挑 TA 公开记忆最多的那座。
+ * 返回 space 行（含 owner 名字与 public_count）；找不到时返回 null。
+ * ★ 不在这里把 public_count = 0 判成 null：调用方需要先分清"这是你自己的房间"
+ *   和"这人一间都还没公开"，否则自己的私密房间会被报成"还没有公开的记忆"。
+ */
+export function visitSpaceOf({ userId = 0, spaceId = 0 } = {}) {
+  const ts = Date.now()
+  const pub = `i.is_public = 1 AND (i.unlock_at = 0 OR i.unlock_at <= ${ts})`
+  const base = `SELECT s.id, s.user_id, s.name, s.island_name, s.island_art,
+      u.nickname AS owner_name, u.username AS owner_username,
+      (SELECT COUNT(*) FROM memory_item i WHERE i.space_id = s.id AND ${pub}) AS public_count
+    FROM memory_space s JOIN user u ON u.id = s.user_id
+    WHERE u.status = 1`
+  let row = null
+  if (spaceId) row = db.prepare(`${base} AND s.id = ?`).get(spaceId)
+  else if (userId) row = db.prepare(`${base} AND s.user_id = ? ORDER BY public_count DESC, s.id LIMIT 1`).get(userId)
+  return row || null
+}
+
+/**
+ * 别人家的房间布局 —— 只读、只看公开记忆。
+ *
+ * 与 getRoomLayout 的三点不同：
+ *   1. 只取 is_public = 1 且已解锁的记忆：私密内容连坐标都不下发，
+ *      否则"房间里多出来的那件家具"本身就是一次泄密；
+ *   2. 坐标用 planSpace 纯函数**现算，绝不写 room_prop**：写库会把主人那套
+ *      （含私密物品）的布局覆盖成公开子集 —— 别人进来逛一圈就把你家重装了一遍；
+ *   3. 不带 max_items 之外的任何统计（岛名/主人名除外）。
+ * 代价是：少了私密物品，串门看到的摆放和主人自己看到的会略有不同（东西会重新递补位置）。
+ * 这是刻意的取舍 —— 宁可"少几件、位置微差"，也不能让别人看见不该看的东西。
+ */
+export function getVisitLayout(space) {
+  const ts = Date.now()
   const items = db
-    .prepare('SELECT i.*, s.user_id AS owner_id FROM memory_item i JOIN memory_space s ON s.id = i.space_id WHERE i.space_id = ? ORDER BY i.created_at')
+    .prepare(
+      `SELECT i.*, s.user_id AS owner_id FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+        WHERE i.space_id = ? AND i.is_public = 1 AND (i.unlock_at = 0 OR i.unlock_at <= ${ts})
+        ORDER BY i.created_at`,
+    )
+    .all(space.id)
+  const mediaOf = db.prepare(
+    'SELECT type, url, thumb, duration FROM memory_media WHERE memory_id = ? ORDER BY sort ASC',
+  )
+  // planSpace 要看媒体类型（照片→相机 / 视频→电脑 / 音频→唱片机）
+  for (const it of items) it.mediaTypes = new Set(mediaOf.all(it.id).map((m) => m.type))
+  const plan = planSpace(items)
+  const byItem = new Map(plan.map((p) => [p.itemId, p]))
+  const props = items.map((it) => {
+    const p = byItem.get(it.id) || {
+      furniture: 'diary', x: 0, y: 0, z: 0, rot_y: 0, scale: 1, reason: '', support: '',
+    }
+    return {
+      item_id: it.id,
+      title: it.title,
+      kind: it.kind,
+      type: it.type,
+      content: it.content,
+      entry_date: it.entry_date,
+      furniture: p.furniture,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      rot_y: p.rot_y,
+      scale: p.scale,
+      support: p.support || '',
+      reason: p.reason,
+      media: mediaOf.all(it.id),
+      ai_cover: it.ai_cover || '',
+      ai_video: it.ai_video || '',
+    }
+  })
+  return {
+    room: 'house_three',
+    space_id: space.id,
+    space_name: space.island_name || space.name || '记忆空间',
+    owner: { id: space.user_id, name: space.owner_name || space.owner_username || '这位朋友' },
+    visit: true,
+    fixed: fixedPlacement(),
+    props,
+    max_items: MAX_ITEMS_PER_SPACE,
+    gallery: galleryOf(items),
+    public_count: props.length,
+  }
+}
+
+// 取某空间的房间布局：返回 room 模型名 + 每件记忆的摆件与媒体信息。
+// 缺摆件行、或行里的坐标不是当前规则算出来的（老数据 / 规则改过）时，整间重算一次 ——
+// 幂等，顺带把「柜里放书 / 桌上放台灯」这类承托关系补齐。planning 是纯规则、不调 AI。
+//
+// ★ 传进来的 uid 不是房主 → 走 getVisitLayout（只读、只看公开）。
+//   放在这里而不是让 index.js 分两个接口，是为了 3D 产物**完全不用改**：
+//   Cocos 侧固定调 room/layout，它并不知道"这间房是别人的"，
+//   只要服务端按身份自动降级成只读视图，房间自然就是对的。
+export function getRoomLayout(spaceId, uid) {
+  const spaceRow = db
+    .prepare(
+      `SELECT s.*, u.nickname AS owner_name, u.username AS owner_username
+         FROM memory_space s JOIN user u ON u.id = s.user_id WHERE s.id = ?`,
+    )
+    .get(spaceId)
+  if (spaceRow && uid && spaceRow.user_id !== uid) return getVisitLayout(spaceRow)
+  const items = db
+    .prepare(
+      `SELECT i.*, s.user_id AS owner_id FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+        WHERE i.space_id = ? AND (i.unlock_at = 0 OR i.unlock_at <= ${Date.now()})
+        ORDER BY i.created_at`,
+    )
     .all(spaceId)
   let props = db.prepare('SELECT * FROM room_prop WHERE space_id = ?').all(spaceId)
   const has = new Set(props.map((p) => p.item_id))
-  // 缺行 -> 整间重算（一次搞定所有缺失，不要挨个补）
-  if (items.some((it) => !has.has(it.id)) && items.length) {
+  // 缺行 / 旧坐标 → 整间重算（一次搞定所有，不要挨个补）
+  if (items.length && (items.some((it) => !has.has(it.id)) || layoutStale(spaceId, props))) {
     replanByRule(spaceId, uid)
+    // 顺带清掉孤儿行（记忆已经不在这个空间、但 room_prop 还留着的），否则会一直判定"不一致"
+    db.prepare(
+      'DELETE FROM room_prop WHERE space_id = ? AND item_id NOT IN (SELECT id FROM memory_item WHERE space_id = ?)',
+    ).run(spaceId, spaceId)
     props = db.prepare('SELECT * FROM room_prop WHERE space_id = ?').all(spaceId)
   }
   const propByItem = new Map(props.map((p) => [p.item_id, p]))

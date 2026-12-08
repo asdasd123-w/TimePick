@@ -1576,13 +1576,30 @@ onMounted(() => { loadData() })
   content: '';
 }
 
-/* 云端账号区: 昵称与退出按钮同行 */
+/* 云端账号区: 昵称在左，退出登录在右 —— 但两者必须有可见的分隔，
+   否则「☁ 巡检小鹿  退出登录」读起来像同一个名字，点昵称很容易误触退出。 */
 .acct-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 4px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed #efe6da;
+}
+
+/* 退出的可点区域独立成一个小按钮，靠右且与昵称留白 */
+.acct-row .link-row.danger {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 8px;
+  background: rgba(224, 112, 90, 0.08);
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.acct-row .link-row.danger:hover {
+  background: rgba(224, 112, 90, 0.16);
+  color: #cf5b45;
 }
 
 .acct-user {

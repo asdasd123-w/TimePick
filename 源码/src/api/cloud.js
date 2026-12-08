@@ -66,6 +66,51 @@ export async function call(action, params = {}) {
   return json.data
 }
 
+/**
+ * 流式调用（SSE）：同一个 POST 入口，响应体按 `data: {...}\n\n` 一段段推回来。
+ * 只给「问拾光」用。刻意**不做**自动重试/降级 —— 调用方拿不到流就自己退回 call()，
+ * 这样"流式失败但普通请求还能用"是显式的一层，而不是藏在这里的魔法。
+ * @param {(obj:object)=>void} onEvent 每段事件（{t:增量文本} 或 {done:true, ...结果}）
+ */
+export async function callStream(action, params = {}, onEvent, signal) {
+  const baseUrl = import.meta.env.VITE_CLOUD_API_BASE || 'http://localhost:8787/api'
+  const res = await fetch(baseUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, params, token }),
+    signal,
+  })
+  // 服务端在"权限/隐私/额度"这类业务拒绝时还没写 SSE 头，回的是普通 JSON
+  if (!res.ok) throw new Error('服务异常(HTTP ' + res.status + '), 请稍后重试')
+  const ct = res.headers.get('content-type') || ''
+  if (!ct.includes('text/event-stream')) {
+    const json = await res.json().catch(() => null)
+    if (json?.code === 401) setToken('')
+    throw new Error(json?.msg || '流式回答不可用')
+  }
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += dec.decode(value, { stream: true })
+    let nl
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (!line.startsWith('data:')) continue
+      const payload = line.slice(5).trim()
+      if (!payload) continue
+      try {
+        onEvent(JSON.parse(payload))
+      } catch {
+        /* 单段坏数据不该让整段回答中断 */
+      }
+    }
+  }
+}
+
 export const cloudApi = {
   // 系统
   health: () => call('system/health'),
@@ -117,8 +162,20 @@ export const cloudApi = {
   removeSpace: (p) => call('memory/space/remove', p),
   clearSpace: (p) => call('memory/space/clear', p),
   listMyItems: () => call('memory/item/my'),
+  // 那年今日：今天这个日子在往年写下的记忆（跨全部空间），附带今年写了多少条
+  onThisDay: () => call('memory/onthisday'),
+  // 记忆胶囊：还没到开启时间的胶囊（只给开启时间/所属岛，不给标题正文，拆开才算惊喜）
+  listCapsules: () => call('memory/capsule/list'),
+  // 提前拆封某颗胶囊（自己写的，日期设错了给条活路）
+  openCapsule: (p) => call('memory/capsule/open', p),
   // 语义搜索：字面搜不到时前端才来问，返回「意思相近」的记忆 id 集合
   semanticSearch: (p) => call('memory/semantic-search', p),
+  // 问拾光：一句大白话问自己过去的事，返回一句话回答 + 引用的那几条记忆
+  askMemory: (p) => call('memory/ask', p),
+  // 让 AI 看一眼这条记忆里的照片，写下一句描述（之后照片就能被搜到/被问到）
+  describePhoto: (p) => call('ai/photo/describe', p),
+  // 本周回顾：把最近七天写下的记忆拢成一段话 + 3 条值得回看的原文
+  weeklyReview: () => call('memory/weekly/review', {}),
   listItems: (p) => call('memory/item/list', p),
   // 岛屿总览(我的记忆空间): 每条记忆自己是一座岛; 编辑悬停文案/外观; 删除 = 删该条记忆
   listIslands: () => call('memory/island/list'),

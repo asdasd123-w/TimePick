@@ -121,6 +121,17 @@
       <button type="button" class="sv-x" aria-label="知道了" @click="saveNote = null">×</button>
     </div>
 
+    <!-- ★ 2026-11 语音失败兜底条。
+         以前 ai/tts 挂了是「悄悄换成浏览器合成、再不行就彻底没声」——用户只看到小橘
+         嘴巴不动，以为是 bug，也没有任何补救入口。语音是异步长耗时链路（首句 + 长尾
+         两段并发），最容易被网络抖动和限流打中，所以失败必须显式说出来 + 给一键重试。 -->
+    <div v-if="voiceNote" class="ai-savenote voicenote" :class="voiceNote.tone" role="status" aria-live="polite">
+      <span class="sv-dot" aria-hidden="true"></span>
+      <span class="sv-text">{{ voiceNote.text }}</span>
+      <button type="button" class="sv-act" @click="retrySpeak">再试一次</button>
+      <button type="button" class="sv-x" aria-label="知道了" @click="voiceNote = null">×</button>
+    </div>
+
     <!-- 小橘能做的三件事：常驻在输入栏上方。
          原来这里是四句示例问法 —— 那只是「教你怎么打字」，聊过一轮就没用了；
          用户真正缺的是「不打字也能让它干活」，所以换成功能入口：
@@ -1195,6 +1206,11 @@ async function send(preset) {
 const VOICE_KEY = 'tp_pet_voice'
 const speakOn = ref(localStorage.getItem(VOICE_KEY) !== '0')
 const speaking = ref(false)
+// 语音失败提示条（{tone,text}），和下面 saveNote 同一种样式、同一种心智：
+// 只说「没念出来」没用，必须带一个能点下去的补救动作。
+const voiceNote = ref(null)
+// 上一次真正要念的内容：重试时直接拿它再合成一遍，不用用户重发消息
+let lastSpoken = ''
 let audioEl = null
 // 语音链路调试：控制台执行 localStorage.tp_voice_debug='1' 后刷新，能看清每一步
 // （合成多久、为什么没播、被谁打断）——这类"偶发不响"光看界面查不出来
@@ -1307,10 +1323,12 @@ function playUrl(url, my) {
   })
 }
 
-async function speak(text) {
-  if (!speakOn.value) return
+async function speak(text, force) {
+  if (!speakOn.value && !force) return
   const say = speakable(text)
   if (!say) return
+  lastSpoken = say
+  voiceNote.value = null
   stopSpeak()
   const my = ++speakSeq
   speaking.value = true
@@ -1343,15 +1361,32 @@ async function speak(text) {
     const r = await restP
     if (my !== speakSeq) return
     if (!r || !r.url) {
+      // 首句念出来了、后半句没合成出来：不说的话用户听到的是一段被腰斩的话，
+      // 还以为是回复本身就这么短。
       speaking.value = false
+      voiceNote.value = { tone: 'warn', text: '后半句没合成出来，点右边从头再念一遍。' }
       return
     }
     await playUrl(r.url, my)
     if (my === speakSeq) speaking.value = false
   } catch {
     if (my !== speakSeq) return
-    if (!browserSpeak(say)) speaking.value = false
+    // 兜底：服务端合成不出来时先用浏览器自带语音顶上（音调抬高就当小猫）。
+    // 顶上了也要说明 —— 否则用户只会觉得"小橘今天声音怎么变了"。
+    const ok = browserSpeak(say)
+    if (!ok) speaking.value = false
+    voiceNote.value = ok
+      ? { tone: 'warn', text: '这次没合成出小橘的声音，先用系统语音念了。' }
+      : { tone: 'err', text: '这段话没念出来，可能是网络不稳或今天的语音次数用完了。' }
   }
+}
+
+/** 语音失败后的一键重试：拿上一次真正要念的内容重新合成，不用用户重发消息 */
+function retrySpeak() {
+  const t = lastSpoken
+  voiceNote.value = null
+  if (!t) return
+  speak(t, true)
 }
 
 function toggleSpeak() {
@@ -2455,6 +2490,12 @@ watch(
 }
 .ai-savenote.err .sv-dot {
   background: #d95c50;
+}
+/* 语音失败条：刻意长得和「自动保存」同族（用户已经认识这种条），
+   只靠动作文字区分 —— 右边那颗按钮叫「再试一次」，不是「重试」。 */
+.ai-savenote.voicenote {
+  margin-top: -2px;
+  border-left-width: 3px;
 }
 .ai-savenote .sv-text {
   flex: 1 1 auto;

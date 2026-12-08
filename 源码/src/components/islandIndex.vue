@@ -121,6 +121,13 @@
           <span class="isle-name">
             <span class="isle-name-txt">{{ p.isle.island_name || p.isle.space_name || '记忆空间' }}</span>
             <i v-if="p.isle.item_count" class="isle-cnt">{{ p.isle.item_count }}</i>
+            <!-- 封着的胶囊：木牌上不报数字会被误解成"记忆丢了"（数字里已经含它，这里只做说明） -->
+            <i v-if="p.isle.locked_count" class="isle-caps" :title="`其中 ${p.isle.locked_count} 颗记忆胶囊还没到开启时间`">⏳{{ p.isle.locked_count }}</i>
+            <!-- ★ 岛身是一张纯图片按钮，新用户站在这一页根本看不出「点岛＝进房间」。
+                 木牌尾巴上挂一个常驻的小箭头，是最轻的可点暗示（不加按钮、不破坏漂浮感）。 -->
+            <svg class="isle-go" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M7 4.5 12.5 10 7 15.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
           </span>
 
           <!-- 有 AI 生成视频的小岛: 挂一个影像提示 -->
@@ -572,7 +579,10 @@ function tipOf(isle) {
   if (isle.island_tip) return isle.island_tip
   const name = isle.island_name || isle.space_name || '记忆空间'
   const n = isle.item_count || 0
-  return n ? `${name} · ${n} 条记忆` : `${name} · 还是空岛，去记一条吧`
+  const locked = isle.locked_count || 0
+  // 末尾统一说明「点它进房间」——岛身是纯图片，没有文字入口
+  if (!n) return `${name} · 还是空岛，点我进去看看`
+  return `${name} · ${n} 条记忆${locked ? `（含 ${locked} 颗封着的胶囊）` : ''} · 点击进入房间`
 }
 
 function toggleMenu(isle) {
@@ -939,6 +949,20 @@ const CAT_THOUGHTS = [
   white-space: nowrap;
 }
 
+/* 木牌尾巴上的「可进入」小箭头：常驻但克制，hover 时往前走一点 */
+.isle-go {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  opacity: 0.7;
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+.isle-slot:hover .isle-go {
+  opacity: 1;
+  transform: translateX(2px);
+}
+
 .isle-cnt {
   flex: none;
   min-width: 18px;
@@ -950,6 +974,20 @@ const CAT_THOUGHTS = [
   font-size: 12px;
   font-style: normal;
   font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+/* 封着的胶囊角标：比条数浅一档，不抢条数的注意力 */
+.isle-caps {
+  flex: none;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: rgba(174, 143, 196, 0.9);
+  color: #fff;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 600;
   line-height: 18px;
   text-align: center;
 }

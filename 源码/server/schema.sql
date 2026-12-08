@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS memory_item (
   ai_video_task TEXT NOT NULL DEFAULT '',
   island_tip TEXT    NOT NULL DEFAULT '',
   island_art TEXT    NOT NULL DEFAULT '',
+  -- 记忆胶囊: 封存到这一刻(Unix 毫秒)之后才开启; 0 = 普通记忆, 立即出现在列表/房间/广场。
+  -- 到点自动解锁(所有读取路径都按它过滤), 不需要定时任务。
+  unlock_at  INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

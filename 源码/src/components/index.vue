@@ -862,7 +862,11 @@ function executeConfirm() {
   position: fixed;
   top: 64px;
   right: 28px;
-  z-index: 900;
+  /* ★ 原来 900。手机端这个铃铛是钉在左下角的（见媒体查询），
+     而写作/详情弹窗的遮罩只有 60 —— 铃铛就浮在弹窗上面压住「视频」那一行，
+     还会抢走那一块的点击。铃铛是页面级 UI，层级只要高于普通内容（0~40）、
+     低于所有弹窗（≥60）即可：取 50。 */
+  z-index: 50;
   width: 42px;
   height: 42px;
   display: flex;
@@ -1187,6 +1191,18 @@ function executeConfirm() {
     padding: 14px 6px calc(14px + env(safe-area-inset-bottom));
     /* 横屏刘海机: 左侧安全区 */
     padding-left: max(6px, env(safe-area-inset-left));
+  }
+
+  /* ★ 手机上的侧栏恒为图标栏：把展开/收起两个状态锁成同一个宽度。
+     基础样式里的 `.index-side.folded { flex-basis: 68px }` 特异性比这里高，
+     不覆盖的话「点收起」反而更宽（56 → 68），内容区 310 → 298，卡片更挤 —— 实测的 bug。
+     收起的按钮在手机上也就没有意义了，一并藏掉。 */
+  .index-side,
+  .index-side.folded {
+    flex: 0 0 56px;
+  }
+  .nav-fold {
+    display: none;
   }
 
   .brand {

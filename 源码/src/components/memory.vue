@@ -28,7 +28,22 @@
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.5-3.5" />
           </svg>
-          <input v-model="keyword" class="search-input" type="text" />
+          <input v-model="keyword" class="search-input" type="text" placeholder="搜记忆，或点 ✨ 问我" />
+          <!-- 问拾光：搜索找的是"包含这些字"，它是"你替我回忆"。
+               做成搜索框里的一颗星，是因为这两件事本来就是同一个动作的两个层次 ——
+               用户想不起关键词时，最自然的下一步就是换句话问。 -->
+          <button
+            v-if="!browseUid && store.entries.length"
+            class="ask-btn"
+            :class="{ off: aiPermReady && aiPerm.reply === false }"
+            :disabled="aiPermReady && aiPerm.reply === false"
+            type="button"
+            :title="aiPermReady && aiPerm.reply === false ? 'AI 权限未开启（可在隐私设置查看）' : '问拾光：用一句话问我你过去的事'"
+            aria-label="问拾光"
+            @click="openAsk"
+          >
+            ✨
+          </button>
           <button class="search-go" type="button" aria-label="搜索">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 12h16" />
@@ -143,21 +158,87 @@
           <div v-if="browseUid" class="browse-bar">
             <button class="browse-back" type="button" @click="exitBrowse">← 返回我的记忆库</button>
             <span class="browse-title">正在浏览 {{ browseName }} 的公开记忆</span>
+            <!-- 串门：从"只读浏览 TA 的公开记忆"再往下一步，就是进 TA 的 3D 房间看看。
+                 列表看内容、房间看氛围，两个入口并列才完整。 -->
+            <button class="browse-room" type="button" @click="visitBrowseRoom">🏠 进 TA 的房间</button>
           </div>
           <div class="body-head">
             <span class="body-count">共 {{ filtered.length }} 条记忆</span>
-            <!-- ★ 2026-10-27 用户要求: 这里就是全站**唯一**的写作入口(广场的「添加数据」已删掉)，
-                 所以按钮文案改成「去写一篇日记」, 图标也换成笔。 -->
-            <button v-if="!browseUid" class="add-btn" type="button" @click="openAdd">
-              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" />
-                <path d="M14.5 5.5 18.5 9.5" />
-              </svg>
-              去写一篇日记
-            </button>
+            <div class="bh-right">
+              <!-- 本周回顾：把最近七天的碎片拢成一段话。星座看"一年"，回顾看"这一周" ——
+                   两个时间尺度并排，记忆库才不只是"一堆单条"。 -->
+              <button
+                v-if="!browseUid && store.entries.length"
+                class="weekly-btn"
+                type="button"
+                @click="openWeekly"
+              >
+                <span class="weekly-btn-ic" aria-hidden="true">❋</span> 本周回顾
+              </button>
+              <!-- 记忆星座：把这一年的记忆铺成 12 个月的星空（纯前端，读的就是已加载的列表） -->
+              <button
+                v-if="!browseUid && store.entries.length"
+                class="sky-btn"
+                type="button"
+                @click="openSky"
+              >
+                <span class="sky-btn-ic" aria-hidden="true">✦</span> 记忆星座
+              </button>
+              <!-- ★ 2026-10-27 用户要求: 这里就是全站**唯一**的写作入口(广场的「添加数据」已删掉)，
+                   所以按钮文案改成「去写一篇日记」, 图标也换成笔。 -->
+              <button v-if="!browseUid" class="add-btn" type="button" @click="openAdd">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" />
+                  <path d="M14.5 5.5 18.5 9.5" />
+                </svg>
+                去写一篇日记
+              </button>
+            </div>
           </div>
 
           <div class="entry-list">
+            <!-- 记忆胶囊：封存到未来某天的记忆，到点自动出现在这里。
+                 只报「有几颗、最近一颗还有几天」，绝不透露内容 —— 拆开才算惊喜。 -->
+            <div
+              v-if="!browseUid && !keywordDeb.trim() && capsules.length"
+              class="cap-strip"
+              @click="showCapsulePanel = true"
+            >
+              <span class="cap-strip-ic" aria-hidden="true">⏳</span>
+              <div class="cap-strip-txt">
+                <b>{{ capsules.length }} 颗胶囊正在时间里发酵</b>
+                <span>最近一颗还有 {{ capsules[0].days_left }} 天开启 · 点开看看</span>
+              </div>
+              <span class="cap-strip-go" aria-hidden="true">›</span>
+            </div>
+            <!-- 那年今日：今天这个日子在往年写下的记忆（跨岛找）。
+                 放在列表里当第一格（跨满整行），跟着列表滚走 —— 钉在列表上方会永久吃掉一截高度。
+                 没有往年记忆时退化成一句「这一年你写了 N 条」。 -->
+            <div
+              v-if="otd && !keywordDeb.trim()"
+              class="otd-card"
+              :class="{ 'is-lite': !(otd.items || []).length }"
+            >
+              <div class="otd-main">
+                <p class="otd-tag">
+                  <span class="otd-spark">✦</span>
+                  {{ (otd.items || []).length ? otdTitle : '这一年' }}
+                </p>
+                <p class="otd-title">{{ (otd.items || []).length ? otd.items[0].title || '那年今天' : otdLite }}</p>
+                <p v-if="(otd.items || []).length" class="otd-snippet">{{ otdSnippet }}</p>
+                <p v-if="(otd.items || []).length > 1" class="otd-more">
+                  这一天还写下过 {{ otd.items.length - 1 }} 条
+                </p>
+              </div>
+              <div class="otd-acts">
+                <button v-if="(otd.items || []).length" class="otd-go" type="button" @click="openOtd">
+                  翻回去看看
+                </button>
+                <button class="otd-x" type="button" @click="dismissOtd">
+                  {{ (otd.items || []).length ? '收起' : '知道了' }}
+                </button>
+              </div>
+            </div>
             <article v-for="(e, i) in filtered" :key="e.id" class="entry-card">
               <!-- ★ 2026-11-11：新用户不知道右上角那个「↗」是干什么的。
                    在第一张卡片顶上直接写一行说明，点它本身就能分享（比看小图标容易）。
@@ -194,6 +275,8 @@
               <span class="entry-meta">
                 {{ e.island || e.space }} · {{ e.date }}
               </span>
+              <!-- 胶囊开启后的头三天给个标记：不然用户根本不知道"这条怎么突然冒出来了" -->
+              <span v-if="justOpened(e)" class="entry-capsule">✦ 胶囊刚开启</span>
               <!-- 语义兜底命中：字面上一个字都不一样，得告诉用户"为什么它会出现在这里" -->
               <span v-if="isSemanticHit(e)" class="entry-sem">≈ 意思相近</span>
               <p v-if="e.content" class="entry-content">{{ e.content }}</p>
@@ -220,7 +303,14 @@
                 </div>
                 <p class="empty-title">没有找到「{{ keywordDeb.trim() }}」</p>
                 <p class="empty-sub">{{ semHint }}</p>
-                <button class="empty-cta" type="button" @click="keyword = ''">清空搜索</button>
+                <div class="empty-acts">
+                  <!-- 搜不到正是"该换句话问"的时刻：关键词已经打进去了，
+                       一键把它变成问题交给 AI，比让用户自己再想一遍措辞友好 -->
+                  <button class="empty-cta ask-cta" type="button" @click="askFromKeyword">
+                    ✨ 换句话问 AI
+                  </button>
+                  <button class="empty-cta ghost" type="button" @click="keyword = ''">清空搜索</button>
+                </div>
               </template>
               <template v-else>
                 <div class="empty-art">
@@ -372,11 +462,45 @@
           <input v-model="form.date" type="date" />
         </label>
 
+        <!-- ★ 记忆胶囊（写给未来某天）：封存后这条记忆会从列表/房间/广场全部消失，
+             等到选定那天自动出现。只影响新建，改已有记忆时不给这个选项。 -->
+        <div v-if="!form.id" class="field cap-field">
+          <span class="field-label">
+            记忆胶囊
+            <i class="opt">可选</i>
+          </span>
+          <div class="cap-chips">
+            <button
+              v-for="c in CAPSULE_CHIPS"
+              :key="c.key"
+              type="button"
+              class="cap-chip"
+              :class="{ on: capsuleChip === c.key }"
+              @click="pickCapsule(c.key)"
+            >
+              {{ c.label }}
+            </button>
+          </div>
+          <div v-if="capsuleChip === 'custom'" class="cap-date">
+            <input v-model="capsuleDate" type="date" :min="capsuleMinDate" />
+            <span>那天 00:00 开启</span>
+          </div>
+          <p class="cap-hint" :class="{ on: capsuleOn }">
+            <template v-if="capsuleOn">
+              ⏳ 将在 <b>{{ capsuleAtText }}</b> 开启。在那之前它不会出现在记忆列表、3D 房间和广场里，
+              只有一颗封着的胶囊在你的记忆库里安静待着。
+            </template>
+            <template v-else>
+              把这段记忆寄给未来的自己：选个日子，到那天它会自己出现 ✦
+            </template>
+          </p>
+        </div>
+
         <!-- ★ 可见范围：按隐私设置「记忆可见性」走（2026-10-27）
              - 仅自己可见：不出现选择器，只提示一句；保存时 is_public 恒为 0
              - 创建时手动选择：出现两个选项，默认仍选「仅自己」，想公开才点第二个 -->
         <template v-if="!form.id">
-          <div v-if="visMode === 'manual'" class="field">
+          <div v-if="visMode === 'manual' && !capsuleOn" class="field">
             <span class="field-label">这条记忆谁能看见</span>
             <div class="vis-pick">
               <button
@@ -405,6 +529,9 @@
               </button>
             </div>
           </div>
+          <p v-if="capsuleOn" class="vis-note">
+            ⏳ 胶囊封存期间只有你能看到；开启那天，可以在卡片上把它分享到拾光广场。
+          </p>
           <p v-else class="vis-note">
             🔒 按隐私设置「仅自己可见」，这条记忆保存后只有你能看到；想公开可以在记忆卡片上点「分享到广场」。
           </p>
@@ -460,6 +587,9 @@
           ✨ 保存后会存进记忆库 <b>{{ destName }}</b
           >，{{ form.is_public ? '同时出现在拾光广场; 之后在两处改的是同一条内容。' : '只有你自己能看到。' }}
         </p>
+        <!-- ★ 校验提示挪到按钮**上方**：手机上底部操作栏是 sticky 钉在弹窗底边的，
+             提示留在下面会被顶出可视区，用户点了保存却看不到「差什么」。 -->
+        <p v-if="saveHint" class="save-hint">{{ saveHint }}</p>
         <div class="dialog-actions">
           <button
             class="btn-cancel"
@@ -487,7 +617,238 @@
             {{ saving ? '保存中…' : '保存' }}
           </button>
         </div>
-        <p v-if="saveHint" class="save-hint">{{ saveHint }}</p>
+      </div>
+    </div>
+
+    <!-- 记忆胶囊面板：只列「还没开启」的，倒计时 + 提前拆封 -->
+    <div v-if="showCapsulePanel" class="dialog-mask" @click.self="showCapsulePanel = false">
+      <div class="dialog capsule-dialog">
+        <div class="dialog-head">
+          <span class="dialog-title">记忆胶囊</span>
+          <button class="dialog-close" type="button" aria-label="关闭" @click="showCapsulePanel = false">
+            ×
+          </button>
+        </div>
+        <p class="cap-lead">
+          写给未来某天的自己。到那天，它会自己出现在记忆库里 —— 现在先别看。
+        </p>
+        <ul v-if="capsules.length" class="cap-list">
+          <li v-for="c in capsules" :key="c.id" class="cap-item">
+            <span class="cap-item-ic" aria-hidden="true">⏳</span>
+            <div class="cap-item-info">
+              <b>{{ c.island_name || '一座岛' }}</b>
+              <span>{{ fmtCapsuleAt(c.unlock_at) }} 开启 · 还有 {{ c.days_left }} 天</span>
+            </div>
+            <button class="cap-item-open" type="button" @click="openCapsuleNow(c)">提前拆</button>
+          </li>
+        </ul>
+        <p v-else class="cap-empty">
+          现在没有封着的胶囊。下次写日记时选「记忆胶囊」，就能把那段时光寄给未来的自己。
+        </p>
+      </div>
+    </div>
+
+    <!-- 问拾光：一句大白话问自己过去的事。
+         之所以不是"更强的搜索框"，而是独立面板：搜索改关键词就能重来，
+         而问话需要「问题 + 翻到哪几条 + 依据在哪」三件一起呈现，用户才敢信。 -->
+    <div v-if="askOpen" class="dialog-mask" @click.self="closeAsk">
+      <div class="dialog ask-dialog">
+        <div class="dialog-head">
+          <span class="dialog-title">✨ 问拾光</span>
+          <button class="dialog-close" type="button" aria-label="关闭" @click="closeAsk">×</button>
+        </div>
+        <p class="ask-lead">
+          不用想关键词，直接用大白话问我。我只按你日记里的原话答，没写过就说没翻到。
+        </p>
+
+        <div class="ask-row">
+          <input
+            v-model="askQ"
+            class="ask-input"
+            type="text"
+            placeholder="比如：我第一次看海是什么时候？"
+            :disabled="askLoading"
+            @keyup.enter="doAsk"
+          />
+          <!-- 语音提问：说完直接问，比在手机上敲二十个字省事得多 -->
+          <button
+            class="ask-mic"
+            :class="{ rec: askVoiceState === 'rec', busy: askVoiceState === 'busy' }"
+            type="button"
+            :disabled="askLoading || askVoiceState === 'busy'"
+            :aria-label="askVoiceLabel"
+            :title="askVoiceLabel"
+            @click="onAskVoice"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
+            <i v-if="askVoiceState === 'rec'" class="ask-mic-sec">{{ askVoiceSeconds }}s</i>
+          </button>
+          <button class="ask-go" type="button" :disabled="askLoading || askQ.trim().length < 2" @click="doAsk">
+            {{ askLoading ? '翻…' : '问' }}
+          </button>
+        </div>
+
+        <!-- 示例问题：手把手教"这东西能干嘛"，比一句功能介绍有效得多 -->
+        <div v-if="!askResult && !askLoading && !askErr" class="ask-samples">
+          <button v-for="s in ASK_SAMPLES" :key="s" type="button" @click="askSample(s)">{{ s }}</button>
+        </div>
+
+        <div v-if="askLoading && !askStreamText" class="ask-loading">
+          <i class="ask-dot" aria-hidden="true"></i>
+          <i class="ask-dot" aria-hidden="true"></i>
+          <i class="ask-dot" aria-hidden="true"></i>
+          <span>{{ askSlow ? '第一次翻会慢一点，正在整理你的记忆索引…' : `在翻你的 ${store.entries.length} 条记忆…` }}</span>
+        </div>
+
+        <!-- 流式回答：字一段段冒出来，比盯着三个点等更像"有人在翻本子给你念" -->
+        <div v-if="askStreamText && askLoading" class="ask-result ask-live">
+          <p class="ask-text">
+            {{ askStreamText }}<i class="ask-caret" aria-hidden="true"></i>
+          </p>
+        </div>
+
+        <p v-if="askErr" class="ask-err">
+          {{ askErr }}
+          <!-- 隐私开关导致的失败不能只报错：用户得知道去哪儿打开它 -->
+          <button v-if="/隐私设置/.test(askErr)" class="ask-priv" type="button" @click="goPrivacy">
+            去隐私设置 →
+          </button>
+        </p>
+
+        <div v-if="askResult" class="ask-result">
+          <p class="ask-text">{{ askResult.answer }}</p>
+          <p class="ask-meta">
+            翻过 {{ askResult.scanned }} 条
+            <template v-if="askResult.ai"> · 由 AI 依据下述原文作答</template>
+            <template v-else-if="askResult.degraded === 'nokey'"> · AI 未配置，先给你候选</template>
+            <template v-else-if="askResult.degraded === 'locked'"> · 封存的内容不会提前读</template>
+            <template v-if="askTurn > 1"> · 第 {{ askTurn }} 问（可以接着追问）</template>
+          </p>
+          <!-- 引用原文：让"AI 有没有瞎说"一眼可查，点开就是那条记忆。
+               每张卡右上角的 × 是「别拿这条当依据」：删掉之后追问不会再带上它。 -->
+          <div v-if="askShownSources.length" class="ask-sources">
+            <div v-for="s in askShownSources" :key="s.id" class="ask-src">
+              <button class="ask-src-main" type="button" @click="openAskSource(s)">
+                <b>{{ s.title }}</b>
+                <i>{{ s.date }} · {{ s.space_name }}</i>
+                <span v-if="s.snippet">{{ s.snippet }}</span>
+              </button>
+              <button class="ask-src-x" type="button" title="这条不作为依据" @click="dropAskSource(s)">×</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 记忆星座：一年 12 个月各一团星，星点连线成星座，点星看那天的记忆。
+         纯前端渲染（数据就是已加载的列表），不额外打接口。 -->
+    <div v-if="showSky" class="sky-mask" @click.self="showSky = false">
+      <div class="sky">
+        <div class="sky-head">
+          <div class="sky-head-txt">
+            <p class="sky-title">✦ 记忆星座</p>
+            <p class="sky-sub">
+              {{ skyYear }} 年 · {{ skyStars }} 颗星 · {{ skyMonthCount }} 个月亮
+            </p>
+          </div>
+          <div v-if="skyYears.length > 1" class="sky-years">
+            <button
+              v-for="y in skyYears"
+              :key="y"
+              class="sky-year"
+              :class="{ on: y === skyYear }"
+              type="button"
+              @click="skyYear = y"
+            >
+              {{ y }}
+            </button>
+          </div>
+          <button class="sky-x" type="button" aria-label="关闭" @click="showSky = false">×</button>
+        </div>
+
+        <div class="sky-body">
+          <div v-for="cell in skyMonths" :key="cell.m" class="sky-cell" :class="{ empty: !cell.stars.length }">
+            <div class="sky-cell-head">
+              <span class="sky-m">{{ cell.m }} 月</span>
+              <span class="sky-n">{{ cell.stars.length ? `${cell.stars.length} 颗` : '—' }}</span>
+            </div>
+            <svg class="sky-svg" viewBox="0 0 100 66" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+              <polyline v-if="cell.line" :points="cell.line" class="sky-line" />
+              <g
+                v-for="s in cell.stars"
+                :key="s.id"
+                class="sky-star"
+                @mouseenter="skyHover = s"
+                @mouseleave="skyHover = null"
+                @click="openSkyStar(s)"
+              >
+                <circle :cx="s.x" :cy="s.y" :r="s.r" class="sky-dot" :style="{ opacity: s.alpha }" />
+                <!-- 透明热区：星点本身只有 1~2px，手机上直接点根本点不中
+                     （手机上再用 CSS 的 r 属性放大一圈，见断点里的 .sky-hit） -->
+                <circle :cx="s.x" :cy="s.y" :r="s.r + 8" class="sky-hit" />
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="sky-foot">
+          <template v-if="skyHover">
+            <b>{{ skyHover.title || '无题' }}</b>
+            <span>{{ skyHover.ymd }} · {{ skyHover.snippet }}</span>
+          </template>
+          <template v-else>点一颗星，就能翻开那一天的记忆</template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 本周回顾：最近七天写下的一堆单条，拢成一段「这周我在过什么日子」 -->
+    <div v-if="weeklyOpen" class="dialog-mask weekly-mask" @click.self="closeWeekly">
+      <div class="dialog weekly-dialog">
+        <div class="dialog-head">
+          <span class="dialog-title">本周回顾</span>
+          <button class="dialog-close" type="button" aria-label="关闭" @click="closeWeekly">x</button>
+        </div>
+        <div v-if="weeklyLoading" class="weekly-loading">
+          <i class="ask-dot" aria-hidden="true"></i>
+          <i class="ask-dot" aria-hidden="true"></i>
+          <i class="ask-dot" aria-hidden="true"></i>
+          <span>把这七天的日记拢一拢…</span>
+        </div>
+        <template v-else-if="weeklyErr">
+          <p class="weekly-empty">{{ weeklyErr }}</p>
+          <button class="weekly-retry" type="button" @click="loadWeekly">再试一次</button>
+        </template>
+        <template v-else-if="weekly && !weekly.enough">
+          <p class="weekly-empty">
+            这七天你写了 {{ weekly.count }} 条，攒到 {{ weekly.need }} 条就能看回顾了。
+          </p>
+          <p class="weekly-empty-sub">回顾不是统计报表 —— 太少的一天，拢起来也没什么可看的。</p>
+        </template>
+        <template v-else-if="weekly">
+          <p class="weekly-kicker">
+            {{ weekly.count }} 条 · {{ weekly.islands }} 座岛 · {{ weekly.days }} 天
+            <span v-if="weekly.ai" class="weekly-ai">✨ AI 拢的</span>
+          </p>
+          <p class="weekly-title">{{ weekly.title }}</p>
+          <p class="weekly-text">{{ weekly.text }}</p>
+          <div v-if="weekly.highlights.length" class="weekly-hl">
+            <p class="weekly-hl-head">值得回看</p>
+            <button
+              v-for="h in weekly.highlights"
+              :key="h.id"
+              class="weekly-hl-card"
+              type="button"
+              @click="openWeeklyItem(h)"
+            >
+              <b>{{ h.title }}</b>
+              <i>{{ h.date }}</i>
+              <span v-if="h.snippet">{{ h.snippet }}</span>
+            </button>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -505,13 +866,31 @@
         <div v-if="detailPhotos.length" class="detail-photo detail-photo-scroll">
           <img v-for="(p, i) in detailPhotos" :key="i" :src="p" alt="" loading="lazy" decoding="async" />
         </div>
+        <!-- 照片的「AI 视角」：AI 看过之后写一句画面描述。它的意义不只是好看 ——
+             这句话会进检索索引，「那次在海边拍的照片」才搜得到、问得着。
+             老记忆不批量补（一张图一次调用，别偷偷花钱），进详情点一下就有了。 -->
+        <div v-if="detailPhotos.length && !browseUid" class="detail-note-wrap">
+          <p v-if="detailEntry.photoNote" class="detail-note">
+            <span class="dn-ic" aria-hidden="true">✨</span>{{ detailEntry.photoNote }}
+          </p>
+          <button v-else class="detail-note-btn" type="button" :disabled="photoBusy" @click="askPhotoNote">
+            {{ photoBusy ? '正在看这张照片…' : '✨ 让拾光看看这张照片（看完就能被搜到）' }}
+          </button>
+        </div>
         <!-- AI 产出：封面图 / AI 视频。与用户自己传的照片分开展示，并注明来源 -->
         <div v-if="detailEntry.aiCover || detailEntry.aiVideo" class="detail-ai">
           <p class="detail-ai-head">✨ AI 生成</p>
           <img v-if="detailEntry.aiCover" :src="assetSrc(detailEntry.aiCover)" alt="AI 封面" />
           <video v-if="detailEntry.aiVideo" :src="assetSrc(detailEntry.aiVideo)" controls playsinline preload="metadata"></video>
         </div>
-        <div class="detail-content">{{ detailEntry.content }}</div>
+        <!-- 正文分段渲染：从「问拾光」引用点进来时，把问题里出现的词高亮出来，
+             让人一眼看到"AI 是拿这句话答的"。没有高亮时就是单段原文，与以前显示一致。 -->
+        <div class="detail-content">
+          <template v-for="(seg, i) in detailSegs" :key="i">
+            <mark v-if="seg.hi" class="hl">{{ seg.t }}</mark>
+            <template v-else>{{ seg.t }}</template>
+          </template>
+        </div>
         <!-- 生成公开分享链接：拿到链接的人不用登录也能看这一条，
              出现在的「我的 → 隐私设置 → 分享管理」里，可随时取消。 -->
         <div v-if="!browseUid" class="detail-acts">
@@ -772,14 +1151,14 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMemoriesStore, TIME_OPTIONS } from '@/stores/memories'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
 import { useGuideStore } from '@/stores/guide'
 import { shareLinkOf } from '@/sharecode'
 import { copyText } from '@/utils/clipboard'
-import { cloudApi } from '@/api/cloud'
+import { cloudApi, callStream } from '@/api/cloud'
 import { useDebouncedRef, throttleSubmit } from '@/composables/useRateLimit'
 import { ISLAND_OPTIONS } from '@/data/islands'
 import { generateMemoryCover, getLastCoverError, isPermissionDenied } from '@/api/aiCover'
@@ -830,6 +1209,12 @@ async function loadBrowse() {
 
 function exitBrowse() {
   router.push({ name: 'memory' })
+}
+
+// 串门：只读浏览页 → 进对方 3D 房间（按人进 TA 公开最多的一座岛，后端自己挑）
+function visitBrowseRoom() {
+  if (!browseUid.value) return
+  router.push({ name: 'roomVisit', params: { target: 'u' + browseUid.value } })
 }
 
 // 数据源: 浏览模式用他人公开条目, 否则用自己的记忆库
@@ -1004,6 +1389,527 @@ async function sendDm() {
 }
 
 // 记忆库数据来自服务器: 每个用户一份, 登录后加载; 浏览模式则拉取他人公开记忆
+// ---- 那年今日 / 年度回顾 ----
+// 每天进记忆库只提醒一次：这是「回顾」不是待办，每切一次页面就弹一遍会很烦。
+// 按「账号 + 日期」记在 localStorage —— 同一浏览器换账号也各算各的，第二天自然重新出现。
+// 没有往年记忆时退化成一句「这一年你写了 N 条」，所以新账号也有东西可看。
+const otd = ref(null)
+function otdDayKey() {
+  const d = new Date()
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}
+function otdMuteKey() {
+  return `tp:otd:${auth.user?.id || 0}:${otdDayKey()}`
+}
+async function loadOnThisDay() {
+  try {
+    if (localStorage.getItem(otdMuteKey())) return
+  } catch {}
+  try {
+    const data = await cloudApi.onThisDay()
+    // 往年没有、今年也一条没写：什么都不用说，别用空卡片打扰
+    if (!data || (!(data.items || []).length && !data.yearCount)) return
+    otd.value = data
+  } catch {
+    // 回顾是锦上添花，接口失败就当没有这一块
+  }
+}
+const otdTitle = computed(() => {
+  const y = otd.value?.yearsAgo || 0
+  return y <= 1 ? '一年前的今天' : `${y} 年前的今天`
+})
+const otdSnippet = computed(() => {
+  const it = (otd.value?.items || [])[0]
+  if (!it) return ''
+  const s = String(it.content || '').replace(/\s+/g, ' ').trim()
+  return s.length > 72 ? s.slice(0, 72) + '…' : s
+})
+const otdLite = computed(() => {
+  const y = otd.value
+  if (!y) return ''
+  if (!y.yearCount) return '今年还没有留下什么，写一条就从今天开始'
+  // 「允许 AI 生成阶段性总结」关掉时只说事实条数，不加任何总结性措辞
+  return y.summaryOn
+    ? `这一年你写下了 ${y.yearCount} 条记忆，都在慢慢攒成一座小岛`
+    : `这一年你写下了 ${y.yearCount} 条记忆`
+})
+function openOtd() {
+  const it = (otd.value?.items || [])[0]
+  if (!it) return
+  // 复用自己的详情弹窗：这条记忆可能属于别的空间，不在当前列表里，
+  // 造一个同样形状的对象交给它渲染即可（封面走 AI 封面那一格）。
+  detailEntry.value = {
+    id: it.id,
+    title: it.title || '那年今天',
+    content: it.content || '',
+    island: it.island_name || '记忆',
+    date: it.ymd,
+    aiCover: it.ai_cover || '',
+    is_public: 0,
+    photos: [],
+  }
+  dismissOtd()
+}
+function dismissOtd() {
+  otd.value = null
+  try {
+    localStorage.setItem(otdMuteKey(), '1')
+  } catch {}
+}
+
+// ---------------- 记忆胶囊 ----------------
+// 未开启的胶囊只在胶囊列表里露个倒计时，正文/标题一律不下载（服务端就不给）。
+const capsules = computed(() => store.capsules || [])
+const showCapsulePanel = ref(false)
+
+// 写作弹窗里的快捷选项：off=不封存；m1/m6/y1=相对今天；custom=自己挑日子
+const CAPSULE_CHIPS = [
+  { key: 'off', label: '不封存' },
+  { key: 'm1', label: '1 个月后' },
+  { key: 'm3', label: '3 个月后' },
+  { key: 'y1', label: '1 年后' },
+  { key: 'custom', label: '挑个日子' },
+]
+const capsuleChip = ref('off')
+const capsuleDate = ref('')
+const capsuleOn = computed(() => capsuleChip.value !== 'off')
+
+const pad2n = (n) => String(n).padStart(2, '0')
+function ymdOf(ts) {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())}`
+}
+// 自定义日期最早选到明天（今天开启没有意义，也很像 bug）
+const capsuleMinDate = computed(() => ymdOf(Date.now() + 24 * 3600 * 1000))
+
+// 当前选择对应的开启时刻（Unix 毫秒）；未选胶囊返回 0
+function capsuleUnlockAt() {
+  const now = Date.now()
+  switch (capsuleChip.value) {
+    case 'm1':
+      return now + 30 * 86400000
+    case 'm3':
+      return now + 90 * 86400000
+    case 'y1':
+      return now + 365 * 86400000
+    case 'custom': {
+      if (!capsuleDate.value) return 0
+      // 用户挑的是"那一天"，统一在东八区 00:00 开启（和记忆库里的日期口径一致）
+      const ms = new Date(`${capsuleDate.value}T00:00:00+08:00`).getTime()
+      return Number.isFinite(ms) && ms > now ? ms : 0
+    }
+    default:
+      return 0
+  }
+}
+const capsuleAtText = computed(() => {
+  const ts = capsuleUnlockAt()
+  if (!ts) return '待选日期'
+  const d = new Date(ts)
+  return `${ymdOf(ts)} ${pad2n(d.getHours())}:${pad2n(d.getMinutes())}`
+})
+function pickCapsule(key) {
+  capsuleChip.value = key
+  if (key === 'off') {
+    capsuleDate.value = ''
+    return
+  }
+  // 胶囊在开启前不能公开（服务端也会强制压掉），这里顺手把可见性拨回「仅自己」
+  form.value.is_public = 0
+  if (key === 'custom' && !capsuleDate.value) {
+    // 默认给一个月后的那天，省得用户从当前月份一路翻
+    capsuleDate.value = ymdOf(Date.now() + 30 * 86400000)
+  }
+}
+function fmtCapsuleAt(ts) {
+  const t = Number(ts) || 0
+  if (!t) return ''
+  return ymdOf(t)
+}
+// 胶囊开启后的三天内，卡片上给一个「刚开启」的标记
+function justOpened(e) {
+  const t = Number(e?.unlockAt) || 0
+  if (!t) return false
+  const dt = Date.now() - t
+  return dt >= 0 && dt < 3 * 86400000
+}
+async function openCapsuleNow(c) {
+  const days = c?.days_left || 1
+  if (!window.confirm(`提前拆开这颗胶囊？它本来还要等 ${days} 天才开启，拆开后就是普通记忆了。`)) return
+  try {
+    await store.openCapsule(c.id)
+    tip('胶囊已经拆开了，就排在记忆库最前面 ✦')
+  } catch (e) {
+    tip(e.message || '拆开失败，稍后再试')
+  }
+}
+
+// 页面一直开着、正好跨过某颗胶囊的开启时刻：到点自动把列表刷出来，
+// 不然用户得手动刷新才能看到"它自己出现了"（服务端到点即可见，只是前端没重新取）。
+let capTimer = 0
+function scheduleCapsuleUnlock() {
+  clearTimeout(capTimer)
+  const now = Date.now()
+  const next = (store.capsules || []).reduce((m, c) => {
+    const t = Number(c.unlock_at) || 0
+    return t > now && (!m || t < m) ? t : m
+  }, 0)
+  if (!next) return
+  // 最多两小时后重新算一次（设备休眠/改系统时间都会让长定时器失准）
+  const wait = Math.min(Math.max(next - now + 3000, 5000), 2 * 3600 * 1000)
+  capTimer = setTimeout(async () => {
+    const before = (store.capsules || []).length
+    await store.loadCapsules()
+    if ((store.capsules || []).length < before) {
+      await store.load(true).catch(() => {})
+      tip('有一封信到时间啦，已经放进记忆库里 ✦')
+    }
+    scheduleCapsuleUnlock()
+  }, wait)
+}
+watch(() => capsules.value.length, () => scheduleCapsuleUnlock())
+
+// ---------------- 记忆星座 ----------------
+// 不做后端：数据就是已经加载好的列表，按「创建年份 × 月份」铺成 12 个小星空。
+// 每个月里的星按时间顺序连线，星的亮度/大小跟正文长短走（写得多的那颗更亮）。
+const showSky = ref(false)
+const skyHover = ref(null)
+const skyYear = ref(0)
+
+function yearOf(ts) {
+  return new Date(Number(ts) || Date.now()).getFullYear()
+}
+const skyYears = computed(() => {
+  const ys = new Set()
+  for (const e of store.entries) ys.add(yearOf(e.created_at))
+  return [...ys].sort((a, b) => b - a)
+})
+// 定点的伪随机：同一条记忆每次打开都落在同一个位置，不会跳来跳去
+function skyRand(seed, salt) {
+  const x = Math.sin(((Number(seed) || 1) % 9973) * 12.9898 + salt * 78.233) * 43758.5453
+  return x - Math.floor(x)
+}
+const skyMonths = computed(() => {
+  const cells = Array.from({ length: 12 }, (_, i) => ({ m: i + 1, stars: [], line: '' }))
+  const list = store.entries.filter((e) => yearOf(e.created_at) === skyYear.value)
+  for (const e of list) {
+    const d = new Date(Number(e.created_at) || Date.now())
+    const cell = cells[d.getMonth()]
+    if (!cell) continue
+    const text = String(e.content || '')
+    const seed = e.id || 1
+    cell.stars.push({
+      id: e.id,
+      entry: e,
+      title: e.title || '',
+      ymd: e.date || `${d.getFullYear()}-${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())}`,
+      snippet: text.replace(/\s+/g, ' ').trim().slice(0, 46) || '（这段记忆没有正文）',
+      // 位置留边距，星点不会贴着格子边缘被裁掉
+      x: +(12 + skyRand(seed, 1) * 76).toFixed(2),
+      y: +(11 + skyRand(seed, 2) * 44).toFixed(2),
+      r: +(1.9 + Math.min(2.6, text.length / 120)).toFixed(2),
+      alpha: +(0.62 + Math.min(0.38, text.length / 400)).toFixed(2),
+    })
+  }
+  for (const cell of cells) {
+    cell.stars.sort((a, b) => (a.entry.created_at || 0) - (b.entry.created_at || 0))
+    if (cell.stars.length > 1) cell.line = cell.stars.map((s) => `${s.x},${s.y}`).join(' ')
+  }
+  return cells
+})
+const skyStars = computed(() => skyMonths.value.reduce((n, c) => n + c.stars.length, 0))
+const skyMonthCount = computed(() => skyMonths.value.filter((c) => c.stars.length).length)
+
+function openSky() {
+  // 默认落在"记忆最多的那一年"，没有记忆的年份不占地方
+  const count = new Map()
+  for (const e of store.entries) {
+    const y = yearOf(e.created_at)
+    count.set(y, (count.get(y) || 0) + 1)
+  }
+  let best = skyYears.value[0] || yearOf(Date.now())
+  let max = 0
+  for (const [y, n] of count) {
+    if (n > max || (n === max && y > best)) {
+      best = y
+      max = n
+    }
+  }
+  skyYear.value = best
+  skyHover.value = null
+  showSky.value = true
+}
+function openSkyStar(s) {
+  if (!s?.entry) return
+  // 详情弹窗盖在星空之上（层级 100 > 92），关掉详情还回到星空
+  detailEntry.value = s.entry
+}
+
+// ---- 问拾光（AI 记忆问答） ----
+// 这是「搜索」的另一种问法：搜不到关键词时，人其实想说的是"你帮我想想"。
+// 面板必须同时给出「回答」和「依据」，否则用户没法判断 AI 是不是在编。
+const askOpen = ref(false)
+const askQ = ref('')
+const askLoading = ref(false)
+const askResult = ref(null)
+const askErr = ref('')
+// 追问上下文：只留最近 3 轮，既让「那后来呢」能接上，又不会把一次提问撑成几千 token
+const askHistory = ref([])
+// 示例问题覆盖四种真实问法：近况 / 具体事 / 吃喝 / 时间点
+const ASK_SAMPLES = ['我最近在忙什么？', '我写过哪些关于吃的事？', '去年这个时候我在做什么？']
+// 当前是第几问（模板里直接算会触发静态检查的误报，提到 computed 更清楚）
+const askTurn = computed(() => askHistory.value.filter((h) => h.role === 'user').length)
+
+function openAsk() {
+  // 权限关着时按钮本来就是灰的，这里再挡一次（键盘 Enter / 老的常驻按钮都可能绕过）
+  if (aiPermReady.value && aiPerm.value.reply === false) {
+    tip('AI 权限当前未开启，可在隐私设置查看，或联系管理员')
+    return
+  }
+  askOpen.value = true
+  askQ.value = ''
+  askResult.value = null
+  askErr.value = ''
+  askHistory.value = []
+}
+function closeAsk() {
+  // 正在录音时关面板：只丢录音，不要把半句话送去识别再弹一个结果出来
+  if (askVoiceState.value === 'rec') askVoiceCancel()
+  askOpen.value = false
+}
+function askSample(s) {
+  askQ.value = s
+  doAsk()
+}
+// 搜不到时把关键词直接变成一个问句交给 AI：
+// 「大理」 → 「我写过关于「大理」的记忆吗？」；已经是问句的原样带过去，不擅自改。
+function askFromKeyword() {
+  const k = keywordDeb.value.trim()
+  openAsk()
+  if (!k) return
+  askQ.value = /(吗|什么|哪|几|多少|怎么|为什么|什么时候)/.test(k) ? k : `我写过关于「${k}」的记忆吗？`
+}
+// 用序号丢弃过期结果：用户问了 A 又改成 B，A 晚回来不能覆盖 B 的答案
+let askSeq = 0
+// 第一次问要现场给几百条记忆算向量（1~2 秒起，量大的更久）。
+// 超过 4 秒就换一句解释，否则用户会以为按钮没生效。
+const askSlow = ref(false)
+let askSlowTimer = 0
+// 流式增量文本：只在"正在生成、还没有最终结果"时显示
+const askStreamText = ref('')
+// 用户手动划掉的引用（当作"这条别算依据"），只对追问生效，不删记忆本身
+const askDropped = ref([])
+// 引用卡最多展示 4 张：再多用户也不会看，反而显得 AI 在硬凑依据
+const askShownSources = computed(() =>
+  (askResult.value?.sources || []).filter((s) => !askDropped.value.includes(s.id)).slice(0, 4),
+)
+function dropAskSource(s) {
+  if (!askDropped.value.includes(s.id)) askDropped.value = [...askDropped.value, s.id]
+  tip('已把这条从依据里去掉，接着问时不会再带上它')
+}
+
+async function doAsk() {
+  const q = askQ.value.trim()
+  if (q.length < 2 || askLoading.value) return
+  const seq = ++askSeq
+  // 清空前先把上一轮的引用捞出来：这几行顺序错了就是"追问永远没有上下文"。
+  // 被用户划掉的引用要一起排除，否则"别拿这条当依据"是句空话。
+  const prevIds = (askResult.value?.sources || [])
+    .filter((s) => !askDropped.value.includes(s.id))
+    .map((s) => s.id)
+  askLoading.value = true
+  askSlow.value = false
+  askStreamText.value = ''
+  askDropped.value = []
+  clearTimeout(askSlowTimer)
+  askSlowTimer = setTimeout(() => {
+    if (seq === askSeq) askSlow.value = true
+  }, 4000)
+  askErr.value = ''
+  askResult.value = null
+  let final = null
+  try {
+    // 流式：首字几百毫秒就出来，不用盯着三个点。done 事件里带着引用和降级信息。
+    await callStream('memory/ask/stream', { q, history: askHistory.value, prevIds }, (ev) => {
+      if (seq !== askSeq) return
+      if (typeof ev.t === 'string') askStreamText.value += ev.t
+      if (ev.done) final = ev
+    })
+    if (seq !== askSeq) return
+    if (!final) throw new Error('流式回答中断了')
+    finishAsk(final, q)
+  } catch (e) {
+    if (seq !== askSeq) return
+    // 流式不可用（老服务端 / 代理把 SSE 攒成一整块 / 网络抖动）→ 退回一次性请求，
+    // 功能必须还能用，只是没有"打字机"效果。
+    try {
+      const r = await cloudApi.askMemory({ q, history: askHistory.value, prevIds })
+      if (seq !== askSeq) return
+      finishAsk(r, q)
+    } catch (e2) {
+      if (seq === askSeq) askErr.value = e2.message || '没问出来，稍后再试一次'
+    }
+  } finally {
+    clearTimeout(askSlowTimer)
+    if (seq === askSeq) {
+      askLoading.value = false
+      askStreamText.value = ''
+    }
+  }
+}
+/** 收尾统一走这里：结果、会话历史、流式文本三者一起落地，避免出现"有字没引用"的中间态 */
+function finishAsk(r, q) {
+  askResult.value = r
+  // 只留最近 3 轮（6 条消息）—— 再多的上下文对"翻日记"没有帮助，只会稀释注意力
+  askHistory.value = [...askHistory.value, { role: 'user', text: q }, { role: 'ai', text: r.answer }].slice(-6)
+}
+
+// ---- 引用定位：点引用卡 → 打开那条记忆 → 高亮问题里的词并滚到第一处 ----
+// 为什么不是"直接复用 snippet"：snippet 只是正文开头 90 字，常常不是答案用到的那一段。
+const detailHi = ref({ id: 0, words: [] })
+const HI_STOP = /[我你他她它的了吗呢吧啊呀嘛？?，,。.!！、；;：:“”"'（）()【】\s]/g
+const HI_NOISE = /^(什么|怎么|哪些|哪个|多少|时候|是不|不是|记得|知道|我的|你的|告诉|帮我)$/
+/** 从当前问题里抽"可高亮词"：优先长词，再用 2 字片段补，噪声片段剔掉 */
+function questionWords() {
+  const segs = String(askQ.value || '').match(/[\u4e00-\u9fa5A-Za-z0-9]{2,}/g) || []
+  const out = new Set()
+  for (const raw of segs) {
+    const t = raw.replace(HI_STOP, '')
+    if (t.length < 2) continue
+    out.add(t)
+    if (t.length > 4) for (let i = 0; i + 2 <= t.length; i++) out.add(t.slice(i, i + 2))
+  }
+  return [...out].filter((w) => !HI_NOISE.test(w)).sort((a, b) => b.length - a.length).slice(0, 10)
+}
+/** 从回答里抽候选词：日期/名词往往是答案真正用到的那几个字 */
+function answerWords() {
+  const out = new Set()
+  for (const raw of String(askResult.value?.answer || '').match(/[\u4e00-\u9fa5A-Za-z0-9]{2,6}/g) || []) {
+    const t = raw.replace(HI_STOP, '')
+    if (t.length >= 2 && !HI_NOISE.test(t)) out.add(t)
+  }
+  return [...out].slice(0, 14)
+}
+/** 兜底：整句高亮"最像答案依据"的那一句（词都对不上时至少指个位置） */
+function bestSentence(body, words) {
+  if (!words.length) return ''
+  const sents = String(body || '').split(/(?<=[。！？!?\n])/).filter((s) => s.trim().length > 6)
+  let best = ''
+  let bestScore = 0
+  for (const s of sents) {
+    let n = 0
+    for (const w of words) if (s.includes(w)) n++
+    if (n > bestScore) {
+      bestScore = n
+      best = s
+    }
+  }
+  return bestScore > 0 ? best : ''
+}
+const detailSegs = computed(() => {
+  const e = detailEntry.value
+  if (!e) return []
+  const text = String(e.content || '')
+  const words = detailHi.value.id === e.id ? detailHi.value.words.filter((w) => w && text.includes(w)) : []
+  if (!words.length) return [{ t: text, hi: false }]
+  // 长词优先，避免「台灯」把「台灯坏了」切碎后短词再也匹配不上
+  const sorted = [...new Set(words)].sort((a, b) => b.length - a.length)
+  const out = []
+  let i = 0
+  // 每轮 i 至少 +1，循环必然终止；不能加"最多切 600 片"的保护 —— 那会把长正文直接截断
+  while (i < text.length) {
+    let hit = ''
+    for (const w of sorted) {
+      if (text.startsWith(w, i)) {
+        hit = w
+        break
+      }
+    }
+    if (hit) {
+      out.push({ t: hit, hi: true })
+      i += hit.length
+    } else {
+      const last = out[out.length - 1]
+      if (last && !last.hi) last.t += text[i]
+      else out.push({ t: text[i], hi: false })
+      i++
+    }
+  }
+  return out
+})
+// 详情一打开就把第一处高亮滚到视野中间（详情弹窗自己会滚动）。
+// ⚠ 必须放进 onMounted：detailEntry 这个 ref 在本文件靠后的位置才声明，
+//   在 setup 顶层直接 watch(detailEntry) 会撞上 TDZ（Cannot access before initialization）。
+onMounted(() => {
+  watch(detailEntry, async (e) => {
+    if (!e || detailHi.value.id !== e.id) return
+    await nextTick()
+    const el = document.querySelector('.detail-dialog mark.hl')
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
+})
+
+function openAskSource(s) {
+  const e = store.entries.find((x) => x.id === s.id)
+  // 高亮哪一段：先试问题里的词，再试回答里的词，都对不上就整句高亮"最像依据"的那句。
+  // 三级兜底的目的是"点进去一定能看到东西被指着"，而不是点了却什么也没发生。
+  let words = []
+  if (e) {
+    const body = String(e.content || '')
+    const qs = questionWords()
+    words = qs.filter((w) => body.includes(w))
+    if (!words.length) words = answerWords().filter((w) => body.includes(w)).slice(0, 6)
+    if (!words.length) {
+      const sent = bestSentence(body, [...qs, ...answerWords()])
+      if (sent) words = [sent]
+    }
+  }
+  detailHi.value = { id: s.id, words }
+  askOpen.value = false
+  if (e) detailEntry.value = e
+  else tip('这条记忆暂时打不开，去对应岛里看看吧')
+}
+// 隐私开关挡住了问答时，从这里直接去改设置（不用自己找侧栏）
+function goPrivacy() {
+  askOpen.value = false
+  router.push({ name: 'privacy' })
+}
+
+// ---- 问拾光：语音提问 ----
+// 直接复用写作弹窗那套录音（16kHz WAV + ai/asr），只是把结果灌进问题框并立刻发问：
+// 手机上敲「我第一次看海是什么时候」要十几秒，说一句只要两秒。
+const {
+  state: askVoiceState,
+  seconds: askVoiceSeconds,
+  toggle: askVoiceToggle,
+  stop: askVoiceStop,
+  cancel: askVoiceCancel,
+} = useVoiceInput({
+  onText(text) {
+    const t = String(text || '').trim()
+    if (!t) return
+    askQ.value = t
+    // 说完直接问，少一步"再点发送"；只识别到一两个字时仍交给用户确认
+    if (t.length >= 2) doAsk()
+  },
+  onError(msg) {
+    tip(msg)
+  },
+})
+const askVoiceLabel = computed(() => {
+  if (askVoiceState.value === 'busy') return '识别中…'
+  if (askVoiceState.value === 'rec') return `录音中 ${askVoiceSeconds.value}s，再点一下结束`
+  return '语音提问（点一下开始，说完再点一下）'
+})
+function onAskVoice() {
+  if (!auth.isLogin) {
+    tip('请先登录后再使用语音提问')
+    return
+  }
+  if (askVoiceState.value === 'rec') askVoiceStop()
+  else askVoiceToggle()
+}
+
 onMounted(async () => {
   // 引导进度先拿到再判断：本地 step 还是 0 的时候直接 advance(1)，
   // 对一个早就走完引导的账号来说会读到错的步骤（后端是 max，但本地会被写成 1）。
@@ -1022,6 +1928,8 @@ onMounted(async () => {
     browseName.value = route.query.uname || ''
     loadBrowse()
   } else {
+    // 「那年今日」只对自己的记忆有意义，浏览别人时不要弹
+    loadOnThisDay()
     store
       .load(true)
       .then(() => {
@@ -1066,10 +1974,12 @@ function onMemoryVisible() {
 onMounted(() => {
   document.addEventListener('visibilitychange', onMemoryVisible)
   document.addEventListener('click', onDocClickForDd)
+  scheduleCapsuleUnlock()
 })
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onMemoryVisible)
   document.removeEventListener('click', onDocClickForDd)
+  clearTimeout(capTimer)
 })
 
 watch(browseUid, (uid) => {
@@ -1426,6 +2336,9 @@ function overflowPickNew() {
 // 需求（第二版）：保存后**无论管理员有没有开权限都要弹**这个多选框；
 // 没开通的能力仍然列出来，勾选时提示「未获取到权限」，确认时跳过它。
 const aiPerm = ref({ reply: false, image: false, video: false })
+// 权限还没问过服务端时不要拿它做 UI 判断：初始值全是 false，
+// 直接拿来 disable 会让"AI 明明可用却灰着"闪一下（甚至一直灰，如果没触发过加载）。
+const aiPermReady = ref(false)
 const aiAssist = ref(null) // { entry, image, video, polish } | null
 const aiBusy = ref(false)
 // 三项都没勾 → "开始生成"必须不可点（默认就是全不选，避免用户点了没反应）
@@ -1504,6 +2417,8 @@ async function loadAiPerm() {
     aiPerm.value = aiPermInfo()
   } catch {
     aiPerm.value = { reply: false, image: false, video: false }
+  } finally {
+    aiPermReady.value = true
   }
 }
 
@@ -1692,6 +2607,9 @@ async function runAiPolish(entry) {
 
 async function openAdd() {
   form.value = emptyForm()
+  // 胶囊选择每次都归零：上一次选了「1 年后」不能让下一条记忆也悄悄被封起来
+  capsuleChip.value = 'off'
+  capsuleDate.value = ''
   dialogDrag.value = { x: 0, y: 0 }
   // 先把「我的记忆空间」的岛列表拉回来, 再决定弹窗默认停在哪一步。
   // 若先把弹窗打开、列表还在路上, 用户看到的默认项是「新建岛屿」(
@@ -1833,6 +2751,63 @@ const detailPhotos = computed(() => {
 
 function openDetail(entry) {
   detailEntry.value = entry
+}
+
+// ---- 本周回顾：同一批记忆后端有缓存，这里每次打开都问一次（新写一条就会自动重算）----
+const weeklyOpen = ref(false)
+const weeklyLoading = ref(false)
+const weeklyErr = ref('')
+const weekly = ref(null)
+let weeklySeq = 0
+async function loadWeekly() {
+  const seq = ++weeklySeq
+  weeklyLoading.value = true
+  weeklyErr.value = ''
+  try {
+    const r = await cloudApi.weeklyReview()
+    if (seq === weeklySeq) weekly.value = r
+  } catch (e) {
+    if (seq === weeklySeq) weeklyErr.value = e.message || '回顾没攒出来，稍后再试'
+  } finally {
+    if (seq === weeklySeq) weeklyLoading.value = false
+  }
+}
+function openWeekly() {
+  weeklyOpen.value = true
+  loadWeekly()
+}
+function closeWeekly() {
+  weeklyOpen.value = false
+}
+function openWeeklyItem(h) {
+  const e = store.entries.find((x) => x.id === h.id)
+  weeklyOpen.value = false
+  if (e) {
+    detailHi.value = { id: 0, words: [] }
+    detailEntry.value = e
+  } else tip('这条记忆暂时打不开，去对应岛里看看吧')
+}
+
+// 让 AI 看一眼这条记忆的照片（显式动作，用户点了才花钱）。// 回来的描述同时写回列表里的那条，弹窗关掉再打开也是有的。
+const photoBusy = ref(false)
+async function askPhotoNote() {
+  const e = detailEntry.value
+  if (!e || photoBusy.value) return
+  photoBusy.value = true
+  try {
+    const r = await cloudApi.describePhoto({ id: e.id })
+    const note = String(r?.note || '')
+    if (note) {
+      e.photoNote = note
+      const hit = store.entries.find((x) => x.id === e.id)
+      if (hit) hit.photoNote = note
+      tip('看完了 —— 以后搜照片里的东西也能找到这条')
+    }
+  } catch (err2) {
+    tip(err2.message || '这张照片没看成，稍后再试')
+  } finally {
+    photoBusy.value = false
+  }
 }
 
 // 单个 File -> dataURL 的通用读取
@@ -1986,6 +2961,17 @@ async function save() {
   // 「已有岛屿」: 把 space_id 直接带给后端 —— 后端按 id 精确落位, 不再走「按名字找空间,
   // 找不到就新建」那条路, 所以绝不会因为名字有差异而悄悄多出一座岛。
   if (existingSpaceId.value) data.space_id = existingSpaceId.value
+  // 记忆胶囊：把「开启时刻」交给服务端；选了胶囊却没定日子就先别提交，
+  // 否则后端收到 0 会当普通记忆入库，用户会以为封存没生效。
+  const unlockAt = form.value.id ? 0 : capsuleUnlockAt()
+  if (!form.value.id && capsuleOn.value && !unlockAt) {
+    tip('先挑一个开启日期吧 —— 胶囊得有"到哪天拆"的日子')
+    return
+  }
+  if (unlockAt) {
+    data.unlockAt = unlockAt
+    data.is_public = 0
+  }
   saving.value = true
   try {
     // 媒体先上传为文件 URL(避免 base64 直接入库), 再入库:
@@ -2057,6 +3043,16 @@ async function save() {
       return
     }
     showDialog.value = false
+    if (unlockAt) {
+      // 胶囊：不进列表，所以「已添加记忆」是错的提示；AI 润色/出图弹窗也别开
+      //（它要展示正文，一开就等于提前拆封），引导也停在原步。
+      const d = new Date(unlockAt)
+      capsuleChip.value = 'off'
+      capsuleDate.value = ''
+      showCapsulePanel.value = true
+      tip(`已封存成记忆胶囊 · 将在 ${ymdOf(unlockAt)} ${pad2n(d.getHours())}:${pad2n(d.getMinutes())} 开启 ⏳`)
+      return
+    }
     tip('已添加记忆')
     // 引导：日记真的写进去了，才把用户推进到"去我的记忆空间看看"这一步
     if (guide.step === 1) guide.advance(2)
@@ -2427,6 +3423,9 @@ async function doRemove() {
   display: flex;
   align-items: center;
   gap: 12px;
+  /* 手机 310px 宽时"返回 + 标题 + 进房间"一行放不下：允许换行，
+     标题用省略号收，绝不把按钮挤出屏幕 */
+  flex-wrap: wrap;
   padding: 6px 12px;
   border-radius: 10px;
   background: rgba(255, 236, 214, 0.85);
@@ -2444,7 +3443,30 @@ async function doRemove() {
   cursor: pointer;
 }
 
+/* 「进 TA 的房间」：浏览条右侧，暖色小胶囊（和"返回我自己的记忆库"区分开） */
+.browse-room {
+  flex: none;
+  margin-left: auto;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f3b48d, #e8926a);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.browse-room:hover {
+  filter: brightness(1.05);
+}
+
 .browse-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 14.5px;
   letter-spacing: 1px;
   color: #a08063;
@@ -2479,6 +3501,974 @@ async function doRemove() {
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 10px;
   align-content: start;
+}
+
+/* 那年今日卡片：列表第一格、跨满整行。
+   配色刻意比记忆卡"旧"一点（茶色描边 + 暖色底），像从旧本子里翻出来的一页，
+   但不能抢过下面的真实记忆卡 —— 所以它没有缩略图，只给一句摘要。 */
+.otd-card {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(206, 172, 128, 0.5);
+  background: linear-gradient(135deg, #fff8ec, #fdefe2);
+  box-shadow: 0 6px 16px rgba(150, 110, 70, 0.1);
+}
+.otd-main {
+  flex: 1;
+  min-width: 0;
+}
+.otd-tag {
+  margin: 0 0 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: #b4794a;
+}
+.otd-spark {
+  margin-right: 3px;
+  color: #e0a256;
+}
+.otd-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #46403a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.otd-snippet {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #86776a;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.otd-more {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: #a08c78;
+}
+.otd-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.otd-go {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ffc08a, #ffa9a2);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.otd-go:hover {
+  filter: brightness(1.04);
+}
+.otd-x {
+  padding: 6px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #a08c78;
+  font-size: 12px;
+  cursor: pointer;
+}
+.otd-x:hover {
+  background: rgba(160, 120, 80, 0.1);
+}
+
+/* ---------- 记忆胶囊 ---------- */
+/* 列表顶部那条「N 颗胶囊在发酵」：整行跨列，跟列表一起滚走 */
+.cap-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px dashed rgba(174, 143, 196, 0.55);
+  background: linear-gradient(135deg, #f8f4ff, #f2f6ff);
+  box-shadow: 0 6px 16px rgba(120, 100, 160, 0.08);
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.cap-strip:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 9px 20px rgba(120, 100, 160, 0.14);
+}
+.cap-strip-ic {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(174, 143, 196, 0.16);
+  font-size: 15px;
+}
+.cap-strip-txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cap-strip-txt b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #4a4358;
+}
+.cap-strip-txt span {
+  font-size: 12px;
+  color: #837a97;
+}
+.cap-strip-go {
+  flex: none;
+  font-size: 20px;
+  line-height: 1;
+  color: #a68fbe;
+}
+
+/* 胶囊开启后卡片上的三日标记 */
+.entry-capsule {
+  align-self: flex-start;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(174, 143, 196, 0.16);
+  color: #8a6ea8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 写作弹窗里的胶囊区 */
+.cap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.cap-chip {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(190, 175, 205, 0.7);
+  background: #fffdfb;
+  color: #7d7389;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.cap-chip:hover {
+  background: #faf6ff;
+}
+.cap-chip.on {
+  border-color: transparent;
+  background: linear-gradient(135deg, #c3a7e0, #a9b8e8);
+  color: #fff;
+  font-weight: 600;
+}
+.cap-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cap-date input {
+  flex: none;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(190, 175, 205, 0.7);
+  background: #fffdfb;
+  color: #5d5568;
+  font-size: 12.5px;
+}
+.cap-date span {
+  font-size: 12px;
+  color: #9a90a8;
+}
+.cap-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9a90a8;
+}
+.cap-hint.on {
+  color: #7e6b95;
+}
+.cap-hint b {
+  color: #6a5480;
+}
+
+/* 胶囊面板 */
+.capsule-dialog {
+  max-width: 420px;
+}
+/* ---- 问拾光 ---- */
+/* 搜索框里的星钮：点上它就从「找字」切到「问话」 */
+.ask-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #fff3d8, #ffe3c0);
+  color: #b4772f;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(214, 171, 111, 0.4);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.ask-btn:hover {
+  transform: scale(1.08);
+  box-shadow: 0 4px 12px rgba(196, 140, 74, 0.3);
+}
+.ask-btn:active {
+  transform: scale(0.95);
+}
+/* AI 被管理员/隐私关掉时：保留位置但明确"不可用"，比直接消失更好 ——
+   用户至少知道这个入口存在、以及去哪儿开 */
+.ask-btn.off {
+  filter: grayscale(1);
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ask-btn.off:hover {
+  transform: none;
+  box-shadow: inset 0 0 0 1px rgba(214, 171, 111, 0.4);
+}
+/* .ask-dialog 不单独设宽度：基础 .dialog 的 420px / 86% 更统一。
+   （之前写 min(480px,90%) 会被后面的 .dialog 规则压回去，看着像"没生效"。） */
+.ask-lead {
+  margin: -4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #9a8b7d;
+}
+.ask-row {
+  display: flex;
+  gap: 8px;
+}
+.ask-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #eaddcd;
+  border-radius: 10px;
+  background: #fffaf5;
+  font-size: 14px;
+  color: #5c4f45;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.ask-input:focus {
+  border-color: #d9b78c;
+  box-shadow: 0 0 0 3px rgba(214, 171, 111, 0.16);
+}
+/* 语音提问：默认低调（灰线话筒），录音时变红并显示计时 —— 状态必须一眼看出来，
+   否则用户不知道该不该再点一下 */
+.ask-mic {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #eaddcd;
+  border-radius: 10px;
+  background: #fffaf5;
+  color: #a8937c;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.ask-mic svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.ask-mic:hover:not(:disabled) {
+  border-color: #d9b78c;
+  color: #8a6a4d;
+}
+.ask-mic.rec {
+  border-color: #d98b83;
+  background: #fff1ef;
+  color: #c4625b;
+  animation: ask-mic-pulse 1.1s infinite ease-in-out;
+}
+.ask-mic.busy {
+  opacity: 0.7;
+}
+.ask-mic:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* 秒数贴在话筒右下角，不占布局 */
+.ask-mic-sec {
+  position: absolute;
+  right: -3px;
+  bottom: -6px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #c4625b;
+  color: #fff;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+}
+@keyframes ask-mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(196, 98, 91, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(196, 98, 91, 0);
+  }
+}
+.ask-go {
+  flex: none;
+  min-width: 58px;
+  height: 40px;
+  border: none;
+  border-radius: 10px;
+  background: #c98f52;
+  color: #fff;
+  font-size: 14px;
+  letter-spacing: 1px;
+  cursor: pointer;
+  transition: filter 0.18s ease;
+}
+.ask-go:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.ask-go:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* 示例：一行能说完的三种真实问法，点了直接发问 */
+.ask-samples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ask-samples button {
+  padding: 5px 11px;
+  border: 1px dashed #e2cdb4;
+  border-radius: 999px;
+  background: #fffdf9;
+  color: #a4846a;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.ask-samples button:hover {
+  background: #fff7ec;
+  border-color: #d8bc98;
+}
+.ask-loading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #9a8b7d;
+}
+.ask-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #c9a06b;
+  animation: ask-blink 1.1s infinite ease-in-out;
+}
+.ask-dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.ask-dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes ask-blink {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+.ask-err {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #fff2f0;
+  box-shadow: inset 0 0 0 1px rgba(192, 96, 92, 0.22);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #b65550;
+}
+.ask-priv {
+  margin-left: 6px;
+  padding: 2px 9px;
+  border: none;
+  border-radius: 999px;
+  background: #fff0ee;
+  color: #c0605c;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(192, 96, 92, 0.3);
+}
+.ask-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* 回答做成一张"便签"，和聊天气泡区分开：这是读过的结果，不是对话 */
+.ask-text {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fff7ea;
+  box-shadow: inset 0 0 0 1px rgba(214, 171, 111, 0.22);
+  font-size: 14px;
+  line-height: 1.78;
+  color: #57483c;
+  white-space: pre-wrap;
+}
+.ask-meta {
+  margin: 0;
+  font-size: 11.5px;
+  color: #a89a8b;
+}
+.ask-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 卡片本身不再是按钮：右侧多了一个 ×（"别拿这条当依据"），
+   按钮里套按钮在 HTML 里是非法的，所以拆成 外层 div + 主按钮 + 小 × */
+.ask-src {
+  position: relative;
+  display: flex;
+  border-radius: 10px;
+  background: #fbf5ee;
+  transition: background 0.16s ease;
+}
+.ask-src:hover {
+  background: #f5ebde;
+}
+.ask-src-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 32px 8px 10px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.ask-src-x {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #b9a898;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ask-src-x:hover {
+  background: rgba(180, 140, 100, 0.16);
+  color: #8a6a4d;
+}
+/* 小热区用透明 ::before 扩（视觉不变，手机上更好点） */
+.ask-src-x::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+.ask-src b {
+  font-size: 13px;
+  font-weight: 600;
+  color: #6b5847;
+}
+.ask-src i {
+  font-style: normal;
+  font-size: 11.5px;
+  color: #a08a75;
+}
+.ask-src span {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #ab9c8d;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+/* 流式回答的收尾光标：让"还在打字"这件事看得见 */
+.ask-caret {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: #c9a06b;
+  animation: ask-caret 0.9s steps(1) infinite;
+}
+@keyframes ask-caret {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+.ask-live .ask-text {
+  min-height: 42px;
+}
+/* 详情里被"引用定位"命中的词：淡黄底 + 一点下划线，不刺眼但一眼能找到 */
+.detail-content mark.hl {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: rgba(240, 199, 120, 0.45);
+  color: inherit;
+}
+.cap-lead {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #8a7f95;
+}
+.cap-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.cap-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(190, 175, 205, 0.5);
+  background: linear-gradient(135deg, #fbf8ff, #f6f8ff);
+}
+.cap-item-ic {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(174, 143, 196, 0.16);
+  font-size: 14px;
+}
+.cap-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cap-item-info b {
+  font-size: 13px;
+  color: #4a4358;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-item-info span {
+  font-size: 11.5px;
+  color: #8f86a0;
+}
+.cap-item-open {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(174, 143, 196, 0.5);
+  background: transparent;
+  color: #8768a8;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cap-item-open:hover {
+  background: rgba(174, 143, 196, 0.12);
+}
+.cap-empty {
+  margin: 4px 0 0;
+  padding: 14px 12px;
+  border-radius: 11px;
+  background: rgba(174, 143, 196, 0.08);
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #8a7f95;
+}
+
+/* ---------- 记忆星座 ---------- */
+.bh-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.sky-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(174, 143, 196, 0.55);
+  background: linear-gradient(135deg, #f7f2ff, #eef4ff);
+  color: #6f5c8c;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.sky-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(120, 100, 160, 0.16);
+}
+.sky-btn-ic {
+  color: #b389e0;
+}
+
+/* 本周回顾入口：与「记忆星座」并排，但用暖色区分 —— 星座是海量的过去，回顾是最近这一周 */
+.weekly-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 163, 116, 0.55);
+  background: linear-gradient(135deg, #fdf6ec, #fbf1e4);
+  color: #8a6a45;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.weekly-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(160, 120, 70, 0.16);
+}
+.weekly-btn-ic {
+  color: #cf9a52;
+}
+
+/* 回顾弹层：一张纸，一段话，三条值得回看的原文 */
+/* ★ 用 .dialog.weekly-dialog 而不是 .weekly-dialog：.dialog 的 width 在文件更后面声明，
+   同优先级会被它反压回 420px（ask 面板踩过同一个坑） */
+.dialog.weekly-dialog {
+  width: min(520px, 92%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.weekly-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 4px;
+  font-size: 13px;
+  color: #9a8b7c;
+}
+.weekly-kicker {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #a4937f;
+}
+.weekly-ai {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f6ede2;
+  color: #b3854d;
+  font-size: 11px;
+}
+.weekly-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #5d4a38;
+}
+.weekly-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.85;
+  color: #6b5847;
+  white-space: pre-wrap;
+}
+.weekly-hl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.weekly-hl-head {
+  margin: 0;
+  font-size: 12px;
+  color: #a4937f;
+}
+.weekly-hl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 11px;
+  border: none;
+  border-radius: 11px;
+  background: #fbf5ee;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+.weekly-hl-card:hover {
+  background: #f5ebde;
+}
+.weekly-hl-card b {
+  font-size: 13px;
+  font-weight: 600;
+  color: #6b5847;
+}
+.weekly-hl-card i {
+  font-style: normal;
+  font-size: 11.5px;
+  color: #a08a75;
+}
+.weekly-hl-card span {
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #ab9c8d;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.weekly-empty {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #6b5847;
+}
+.weekly-empty-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #a4937f;
+}
+.weekly-retry {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 7px 14px;
+  border: 1px solid #e0cdb6;
+  border-radius: 999px;
+  background: #fdf9f3;
+  color: #9c7c58;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.sky-mask {
+  position: fixed;
+  inset: 0;
+  /* 低于详情弹窗(100)：点星之后详情要盖在星空上面 */
+  z-index: 92;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(24, 20, 40, 0.5);
+  backdrop-filter: blur(3px);
+}
+.sky {
+  width: min(920px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(16, 12, 32, 0.5);
+  /* 夜空底色：深靛 + 一点星尘的暖光，星星才好读 */
+  background:
+    radial-gradient(120% 80% at 50% 0%, rgba(120, 96, 180, 0.35), transparent 60%),
+    radial-gradient(90% 70% at 80% 100%, rgba(255, 190, 120, 0.16), transparent 65%),
+    linear-gradient(160deg, #16183a, #1d1b3f 55%, #241f45);
+  color: #efe9ff;
+}
+.sky-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.sky-head-txt {
+  flex: 1;
+  min-width: 0;
+}
+.sky-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #f6ecd8;
+}
+.sky-sub {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: rgba(226, 220, 250, 0.7);
+}
+.sky-years {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.sky-year {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: rgba(236, 230, 255, 0.75);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sky-year.on {
+  border-color: rgba(255, 224, 160, 0.7);
+  background: rgba(255, 224, 160, 0.16);
+  color: #ffe6b0;
+}
+.sky-x {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  color: #efe9ff;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sky-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 16px;
+}
+.sky-cell {
+  border-radius: 12px;
+  padding: 8px 8px 4px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.sky-cell.empty {
+  opacity: 0.45;
+}
+.sky-cell-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.sky-m {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffe6b0;
+}
+.sky-n {
+  font-size: 10.5px;
+  color: rgba(226, 220, 250, 0.6);
+}
+.sky-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 100 / 66;
+  overflow: visible;
+}
+.sky-line {
+  fill: none;
+  stroke: rgba(255, 226, 170, 0.3);
+  stroke-width: 0.55;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.sky-star {
+  cursor: pointer;
+}
+.sky-dot {
+  fill: #ffe4a3;
+  filter: drop-shadow(0 0 1.6px rgba(255, 214, 140, 0.9));
+}
+.sky-hit {
+  fill: transparent;
+}
+.sky-star:hover .sky-dot {
+  fill: #fff6d8;
+  filter: drop-shadow(0 0 3px rgba(255, 226, 160, 1));
+}
+.sky-foot {
+  flex: none;
+  /* ★ 高度必须写死：悬停时这里会多出标题+摘要（两行），一旦它变高，
+     flex:1 的星空区就被压扁 —— 鼠标下的星点跟着往上跑，
+     mousedown 和 mouseup 落在不同的星上，点击直接失效（实测就是这么挂的）。 */
+  height: 64px;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 10px 16px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgba(226, 220, 250, 0.72);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+.sky-foot b {
+  color: #fff0cf;
+  font-weight: 600;
+}
+.sky-foot span {
+  color: rgba(226, 220, 250, 0.62);
 }
 
 .entry-card {
@@ -2804,6 +4794,10 @@ async function doRemove() {
   padding: 8px 20px;
   border: none;
   border-radius: 999px;
+  /* ★ 空状态是唯一的主行动按钮，而全屏宠物（z-index 40）会游走到卡片中央把它压住 ——
+     截图里猫正好盖住按钮右半边。抬到 45 让它始终在猫之上、始终点得到。 */
+  position: relative;
+  z-index: 45;
   background: linear-gradient(135deg, #ffb27a, #ff9db1);
   box-shadow: 0 6px 16px rgba(255, 157, 177, 0.35);
   color: #fff;
@@ -2815,6 +4809,28 @@ async function doRemove() {
 
 .empty-cta:hover {
   transform: translateY(-1px);
+}
+/* 搜不到时的两个出口：主按钮是"换句话问 AI"，次按钮才是清空。
+   空状态只放一个按钮时，用户只能"退出搜索"，而这时候他真正想要的是"换个找法"。 */
+.empty-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.empty-acts .empty-cta {
+  margin-top: 0;
+}
+.empty-cta.ask-cta {
+  background: linear-gradient(135deg, #ffd9a5, #ffc17e);
+  box-shadow: 0 6px 16px rgba(255, 178, 122, 0.32);
+  color: #7d5320;
+}
+.empty-cta.ghost {
+  background: #fffdfb;
+  box-shadow: inset 0 0 0 1px #eadfd2;
+  color: #9a8b7d;
 }
 
 @keyframes floaty {
@@ -2882,8 +4898,9 @@ async function doRemove() {
   inset: 0;
   display: grid;
   place-items: center;
+  /* ★ 原来 20，低于全屏宠物层（40），猫会压在弹窗上并抢走上传区的点击 */
+  z-index: 100;
   background: rgba(43, 35, 29, 0.35);
-  z-index: 20;
 }
 
 .dialog {
@@ -2980,6 +4997,45 @@ async function doRemove() {
   height: auto;
   object-fit: contain;
   border-radius: 8px;
+}
+
+/* 照片的 AI 视角：一句描述 / 一个「让 AI 看看」的小按钮 */
+.detail-note-wrap {
+  margin-top: 8px;
+}
+.detail-note {
+  display: flex;
+  gap: 6px;
+  padding: 8px 11px;
+  margin: 0;
+  border-radius: 10px;
+  background: #fbf5ee;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #7a6552;
+}
+.dn-ic {
+  flex: 0 0 auto;
+  color: #c79a5f;
+}
+.detail-note-btn {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px dashed #e0cdb6;
+  border-radius: 10px;
+  background: #fdf9f3;
+  font-size: 12.5px;
+  color: #9c7c58;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.detail-note-btn:hover:not(:disabled) {
+  background: #f8efe3;
+  border-color: #d3b592;
+}
+.detail-note-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 .detail-content {
@@ -3265,6 +5321,18 @@ async function doRemove() {
   border-radius: 6px;
   background: #ffeef0;
   color: #d2657a;
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* 「可选」标记：和必填的红底区分开，不抢注意力 */
+.opt {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(174, 143, 196, 0.14);
+  color: #8a6ea8;
   font-size: 11.5px;
   font-style: normal;
   font-weight: 600;
@@ -3637,6 +5705,19 @@ async function doRemove() {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+  /* ★ 弹窗内容高于 max-height 时（桌面 86%、手机 88dvh）内部要滚动，
+     「保存」会被滚到可视区之外 —— 实测点它根本点不到（点中的是遮罩）。
+     这里把操作栏钉在弹窗底边：内容照滚，按钮恒在。背景必须不透明，
+     否则滚上来的字段会从按钮底下透出来。 */
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  margin-top: auto;
+  margin-inline: -20px; /* 抵消 .dialog 的左右 padding，背景铺满 */
+  margin-bottom: -18px; /* 抵消底部 padding，真正贴住底边 */
+  padding: 10px 20px 18px;
+  background: #fffdfb;
+  box-shadow: 0 -10px 18px rgba(60, 45, 35, 0.06);
 }
 
 .btn-cancel,
@@ -3723,7 +5804,8 @@ async function doRemove() {
 }
 
 .save-hint {
-  margin: 8px 2px 0;
+  /* 提示现在排在按钮**上方**（见模板注释），所以间距改到下面 */
+  margin: 0 2px 6px;
   text-align: right;
   font-size: 12.5px;
   color: #d1574a;
@@ -4657,9 +6739,193 @@ async function doRemove() {
     min-height: 44px;
   }
 
+  /* ★ 底层粘贴规则见上方全局 .dialog-actions；手机端只是把抵消量换成 16px 的 padding
+     和底部安全区（刘海屏/手势条），其余保持一致。 */
+  .dialog-actions {
+    margin-inline: -16px;
+    margin-bottom: calc(-14px - env(safe-area-inset-bottom));
+    padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
+  }
+
+  /* 详情弹窗/满岛弹窗的底栏同样贴底，免得"生成分享链接"被滚走 */
+  .detail-dialog .detail-acts {
+    position: sticky;
+    bottom: 0;
+    margin-top: auto;
+  }
+
   /* 手机上没有 hover，睡猫的想法气泡会浮在卡片上，藏掉 */
   .idle-thought {
     display: none;
+  }
+
+  /* 那年今日：手机上一行放不下「摘要 + 两个按钮」，按钮换到下一行右侧 */
+  .otd-card {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 9px 10px;
+  }
+  .otd-acts {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  /* 记忆星座：手机上是底部抽屉，12 个月改 3 列 × 4 行。
+     星点热区靠 SVG 里那层透明 circle（r+5），不然 1~2px 的星根本点不中。 */
+  .sky-mask {
+    padding: 0;
+    align-items: flex-end;
+    backdrop-filter: none;
+    /* ★ 手机上 .dialog-mask 的层级是 60，星空必须压在它**下面**（55），
+       否则点开一颗星，详情弹窗会藏在星空后面 —— 看着像"点了没反应"。 */
+    z-index: 55;
+  }
+  .sky {
+    width: 100%;
+    max-height: 90dvh;
+    border-radius: 18px 18px 0 0;
+  }
+  .sky-head {
+    flex-wrap: wrap;
+    padding: 12px 14px 8px;
+  }
+  .sky-head-txt {
+    flex: 1 1 auto;
+    order: 1;
+  }
+  .sky-years {
+    order: 3;
+    flex: 1 1 100%;
+  }
+  .sky-x {
+    order: 2;
+    margin-left: auto;
+    width: 34px;
+    height: 34px;
+  }
+  /* 星点热区在手机上再放大一圈（CSS 的 r 走的是 SVG 用户单位） */
+  .sky-hit {
+    r: 13.5;
+  }
+  .sky-body {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .sky-cell {
+    padding: 7px 7px 3px;
+  }
+  .sky-foot {
+    height: calc(62px + env(safe-area-inset-bottom));
+    padding: 8px 14px calc(10px + env(safe-area-inset-bottom));
+  }
+  .bh-right {
+    gap: 6px;
+  }
+  .sky-btn {
+    min-height: 40px;
+    padding: 8px 11px;
+  }
+}
+
+/* ★ 窄屏（真正的手机：≤480）再收一档。
+   上面那套 3 列 / 9.5px 字号是按"整屏 390 全给内容"设计的，
+   但左侧图标栏常驻 56px，内容只剩约 310px —— 3 列每张 99px，
+   标题、正文、三个操作按钮全挤在一起（截图里 5 个字就要省略号）。
+   这里退成 2 列并把字号补回来，可点区域同时放大到 34px 以上。
+   必须放在 <style> 最末尾：同属性覆盖靠"同优先级靠后生效"，放中段会被反压。 */
+@media (max-width: 480px) {
+  .entry-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .entry-card {
+    padding: 8px 9px;
+    gap: 5px;
+  }
+  .entry-photo {
+    height: 88px;
+  }
+  .entry-no-photo {
+    height: 88px;
+    font-size: 11px;
+  }
+  .entry-title {
+    font-size: 13px;
+  }
+  .entry-meta {
+    font-size: 10.5px;
+  }
+  .entry-content {
+    font-size: 11.5px;
+    -webkit-line-clamp: 3;
+  }
+  /* 卡片上的按钮：字号 + 热区一起放大（原来只有 28×24） */
+  .entry-detail-btn,
+  .entry-edit,
+  .entry-vis,
+  .entry-del {
+    position: relative;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 12px;
+  }
+  .entry-detail-btn::before,
+  .entry-edit::before,
+  .entry-vis::before,
+  .entry-del::before {
+    content: '';
+    position: absolute;
+    inset: -6px -5px;
+  }
+  .entry-actions {
+    gap: 10px;
+    margin-top: 4px;
+  }
+  /* ⚠ 必须写成 `.entry-actions button`：上面那套三列样式用
+     `.entry-actions button { min-height: 24px }`（类+标签，特异性更高），
+     只写 `.entry-edit { min-height: 32px }` 会被它反压，热区一点没变大。 */
+  .entry-actions button {
+    min-height: 32px;
+    padding: 0 2px;
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+  .entry-share {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .entry-share::before {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+  .entry-tip {
+    margin-top: 0;
+    padding: 4px 24px 4px 6px;
+    font-size: 11px;
+  }
+  .entry-tip-go {
+    font-size: 11px;
+  }
+  .entry-tip-x {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+    line-height: 22px;
+  }
+  /* 那年今日的标题在窄屏折两行，别一句话看到一半就被省略号切掉 */
+  .otd-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+  }
+  .otd-x {
+    min-height: 30px;
+    padding: 5px 12px;
   }
 }
 </style>

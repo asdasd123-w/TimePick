@@ -47,10 +47,12 @@ export async function semanticSearchMemory(uid, q, opts = {}) {
 
   const rows = db
     .prepare(
-      `SELECT i.id, i.title, i.content
+      `SELECT i.id, i.title, i.content, i.photo_note
          FROM memory_item i
          JOIN memory_space s ON s.id = i.space_id
         WHERE s.user_id = ?
+          -- 记忆胶囊没到开启时间不能进检索索引（否则等于提前剧透）
+          AND (i.unlock_at = 0 OR i.unlock_at <= ${Date.now()})
         ORDER BY i.created_at DESC
         LIMIT ${MAX_DOCS}`,
     )
@@ -59,7 +61,9 @@ export async function semanticSearchMemory(uid, q, opts = {}) {
 
   const docs = rows.map((r) => ({
     id: r.id,
-    text: `${r.title || ''}。${r.content || ''}`.replace(/\s+/g, ' ').trim().slice(0, 1200),
+    // 照片描述也要进索引：否则「那次在海边拍的」永远搜不到那条只有照片的记忆。
+    // 顺序放在最后 —— 标题最能代表一条记忆，正文次之，照片是补充。
+    text: `${r.title || ''}。${r.content || ''}。${r.photo_note || ''}`.replace(/\s+/g, ' ').trim().slice(0, 1200),
   }))
 
   try {

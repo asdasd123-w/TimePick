@@ -18,10 +18,13 @@
 
       <div class="md-body">
         <h3 v-if="post.title" class="md-title">{{ post.title }}</h3>
-        <template v-if="post.title && post.text">
+        <template v-if="post.title && bodyText">
           <div class="md-divider"></div>
         </template>
-        <p v-if="post.text" class="md-text">{{ post.text }}</p>
+        <!-- ★ bodyText 而不是 post.text：广场的正文是服务端投影的「标题\ntext」，
+             直接用会把首行标题再念一遍（卡片上早就用 splitCardText 拆过了，
+             详情这里一直漏着 —— 看起来像"标题重复了三遍"）。 -->
+        <p v-if="bodyText" class="md-text">{{ bodyText }}</p>
         <!-- 图片(可多张, 上下排布随 md-body 滚动) -> 分割线 -> 视频 -> 分割线 -> 音频 -->
         <template v-if="imgList.length">
           <div class="md-divider"></div>
@@ -39,7 +42,14 @@
         <div v-if="post.tags && post.tags.length" class="md-tags">
           <span v-for="t in post.tags" :key="t" class="md-tag"># {{ t }}</span>
         </div>
-        <div class="md-stats">{{ post.likes != null ? '♥ ' + post.likes + ' · ' : '' }}💬 {{ post.comments }}</div>
+        <div class="md-stats">
+          <span>{{ post.likes != null ? '♥ ' + post.likes + ' · ' : '' }}💬 {{ post.comments }}</span>
+          <!-- 串门入口：这条记忆来自某座岛，就能走进那间 3D 房间看看（只读、只有公开内容）。
+               不放在卡片上是因为卡面太窄，而"看完这条想看这家"恰好发生在这里。 -->
+          <button v-if="canVisit" type="button" class="md-visit" @click="$emit('visit', post)">
+            🏠 走进 TA 的房间
+          </button>
+        </div>
 
         <!-- 评论: 头像 + 昵称 + 内容 -->
         <div class="md-comments">
@@ -73,12 +83,29 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 // ★ 2026-10-27 用户要求：广场详情里作者这里要显示头像（原来是"名字首字 + 渐变块"）
 import { avatarOf } from '@/data/avatar'
+import { useCloudAuthStore } from '@/stores/cloudAuth'
 
 const props = defineProps({
   post: { type: Object, required: true },
   comments: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['close', 'add-comment'])
+const emit = defineEmits(['close', 'add-comment', 'visit'])
+
+const auth = useCloudAuthStore()
+// 正文去掉首行标题（服务端投影是「标题\ntext」，首行和 md-title 是同一句）
+const bodyText = computed(() => {
+  const raw = String(props.post?.text || '')
+  const head = String(props.post?.title || '').trim()
+  if (!head) return raw.trim()
+  const lines = raw.split('\n')
+  if (lines[0]?.trim() === head) return lines.slice(1).join('\n').trim()
+  return raw.trim()
+})
+// 自己发的动态不显示「走进 TA 的房间」—— 点进去服务端会回「这是你自己的房间」，
+// 那种"入口点了报错"比没有入口更糟。
+const canVisit = computed(
+  () => !!props.post?.spaceId && props.post.authorId !== auth.user?.id,
+)
 
 const input = ref('')
 
@@ -364,9 +391,31 @@ function avaStyle(name) {
 }
 
 .md-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-top: 8px;
   font-size: 13px;
   color: #a08063;
+}
+
+/* 「走进 TA 的房间」：小胶囊，视觉比评论发送键轻一档（它是次要动作） */
+.md-visit {
+  flex: none;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff3e8;
+  box-shadow: inset 0 0 0 1px #f3d9c4;
+  color: #c07a4e;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.md-visit:hover {
+  background: #ffeadb;
 }
 
 .md-comments {
@@ -469,5 +518,18 @@ function avaStyle(name) {
 .md-foot button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* 手机端：串门胶囊视觉只有 27px 高，手指点不准 —— 用透明 ::before 把热区撑到约 41px。
+   视觉不放大（它只是次要动作，放大反而抢评论框的注意力）。 */
+@media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
+  .md-visit {
+    position: relative;
+  }
+  .md-visit::before {
+    content: '';
+    position: absolute;
+    inset: -7px -6px;
+  }
 }
 </style>

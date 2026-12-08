@@ -29,6 +29,11 @@ const router = createRouter({
     { path: '/share/:token', name: 'share-view', component: ShareView },
     // 3D 记忆房间: 点「我的记忆空间」里的岛屿进入, 全屏承载 sg3d 的 Web 产物
     { path: '/room/:spaceId', name: 'room3d', component: Room3d, meta: { fullscreen: true } },
+    // 串门: 参观别人的 3D 房间(只读, 只显示 TA 公开的记忆)。
+    //   target = 's<space_id>' 精确进某座岛(广场帖子带 space_id) / 'u<user_id>' 进 TA 公开最多的岛。
+    //   和 /room/:spaceId 用同一个组件: 房间的渲染、相机、时间线完全一样,
+    //   差别只在数据源(room/visit 定位)和"隐藏一切写操作"的只读态。
+    { path: '/visit/:target', name: 'roomVisit', component: Room3d, meta: { fullscreen: true } },
     {
       // index 为主路由(布局): 左侧导航固定, 子路由仅在右侧内容区切换
       path: '/index',
@@ -73,7 +78,7 @@ router.beforeEach(async (to, from) => {
     if (!auth.isAdmin) return { name: 'space' }
     return true
   }
-  if (to.path.startsWith('/room')) return auth.isLogin ? true : { name: 'welcome' }
+  if (to.path.startsWith('/room') || to.path.startsWith('/visit')) return auth.isLogin ? true : { name: 'welcome' }
   if (!to.path.startsWith('/index')) return true
   // 已经在主页内部切换子路由(左侧导航), 不必重复校验
   if (from.path.startsWith('/index')) return true

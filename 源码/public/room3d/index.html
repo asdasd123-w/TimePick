@@ -36,43 +36,6 @@
 
   <link rel="stylesheet" type="text/css" href="style.css"/>
 
-  <script>
-  /* 3D 房间的渲染分辨率：按**总像素预算**封顶，而不是写死一个 devicePixelRatio。
-     房间/家具/底座小岛都是 5 万面级别的模型，画面几乎全是"像素开销"。
-     同一台机器（Intel UHD）实测：1920x1080 画布 62fps、2400x1350 42fps、2880x1620 31fps
-     —— 像素数和帧率基本成反比。只封顶 dpr 不够：2560x1440 上 dpr 1.5 仍是 576 万像素。
-
-     这里按 MAX_PIXELS 反推 dpr：1080p 屏幕刚好 1.0（原生，不糊），
-     1440p / 4K 自动降一点，整块画布控制在 ~260 万像素以内。getter 里现算，窗口变了也跟着变。
-
-     ★ 想更清晰：MAX_PIXELS 调大（2600000 → 4000000）；想更流畅：调小。
-     ★ 临时试某个倍率：地址后面加 ?dpr=1.25（只影响这次，不用重新构建）。*/
-  (function () {
-    var MAX_PIXELS = 2600000; /*TP_PIXEL_BUDGET*/
-    var MIN_DPR = 0.7;
-    var real = window.devicePixelRatio || 1;
-    var forced = (function () {
-      var m = /[?&]dpr=([0-9.]+)/.exec(location.search || '');
-      var v = m ? parseFloat(m[1]) : 0;
-      return v > 0 ? v : 0;
-    })();
-    function cap() {
-      if (forced) return forced;
-      var w = window.innerWidth || 1280;
-      var h = window.innerHeight || 720;
-      var budget = Math.sqrt(MAX_PIXELS / Math.max(1, w * h));
-      return Math.max(MIN_DPR, Math.min(real, budget));
-    }
-    try {
-      Object.defineProperty(window, 'devicePixelRatio', {
-        get: cap,
-        configurable: true
-      });
-    } catch (e) {
-      /* 极少数浏览器不允许覆盖, 那就保持原样, 不影响运行 */
-    }
-  })();
-  </script>
 </head>
 <body>
   <div id="GameDiv" cc_exact_fit_screen="true">
@@ -108,7 +71,7 @@
   // 预计总量：按产物体积 × 传输比估的固定值（每次注入时重算，不会留旧值）。
   // ★ 不再拿 localStorage 里"上次实测"当分母 —— Cocos 的部分请求不写进 Resource Timing，
   //   实测值会明显偏小，用它当分母会让进度条一开局就冲到 90%+（线上实测踩过）。
-  var EST = 34105501;
+  var EST = 59691039;
   var done = false
   function finish() {
     if (done) return

@@ -15,16 +15,22 @@ import {
   ensureRoomProp,
   removeRoomProp,
   getRoomLayout,
+  visitSpaceOf,
   replanSpace,
   repairLegacyRoomProps,
   backfillPropFurniture,
   MAX_ITEMS_PER_SPACE,
   remainingCapacity,
+  replanByRule,
+  FURNITURE_WHITELIST,
 } from './room.js'
 // 3D 摆件的「数据检索」（向量 + 字面）：决定一条记忆在房间里变成哪件物品
 import { setEmbeddingKeyGetter, warmupProps, decideProp } from './propEmbed.js'
 import { semanticSearchMemory } from './memorySearch.js'
-import { searchProps } from './propSearch.js'
+// 「问拾光」：语义检索 + 只依据原文作答（不编造），细节见 memoryAsk.js 顶部注释
+import { askMemory, askMemoryStream } from './memoryAsk.js'
+import { describePhotos } from './photoVision.js'
+import { searchProps, PROP_CATALOG } from './propSearch.js'
 import {
   now,
   hashPassword,
@@ -141,6 +147,9 @@ function mustSuperAdmin(uid) {
 const AI_DAILY_VIDEO_LIMIT = Number(process.env.AI_DAILY_VIDEO_LIMIT ?? 10)
 // 小猫说话（TTS）按字数计费，一天一个人的上限；一次最多念这么长
 const AI_DAILY_TTS_LIMIT = Number(process.env.AI_DAILY_TTS_LIMIT ?? 400)
+// ★ 看图（照片描述）每天上限。自动补描述和用户主动点「让 AI 看看」共用这个额度：
+//   一次调用约 1 秒、按图计费，40 张/天对正常用户足够，也挡住了刷图。
+const AI_DAILY_VISION_LIMIT = Number(process.env.AI_DAILY_VISION_LIMIT ?? 40)
 const TTS_MODEL = process.env.DASHSCOPE_TTS_MODEL || 'qwen3-tts-flash'
 // Cherry 是偏甜的女声，抬高一点音调就像小猫；换嗓子改环境变量即可
 const TTS_VOICE = process.env.DASHSCOPE_TTS_VOICE || 'Cherry'
@@ -338,6 +347,18 @@ async function stripWatermark(buf) {
 // 设为 0 或负数表示不限; 可用环境变量覆盖。
 const AI_DAILY_CHAT_LIMIT = Number(process.env.AI_DAILY_CHAT_LIMIT ?? 200)
 const AI_DAILY_COVER_LIMIT = Number(process.env.AI_DAILY_COVER_LIMIT ?? 30)
+// 「问拾光」每次都要把几条日记 + 问题发给大模型，比聊天贵得多（聊天空答也计次）。
+// 100 次/天：正常用户一天问不到 20 次，这个数只用来挡住脚本刷。
+const AI_DAILY_ASK_LIMIT = Number(process.env.AI_DAILY_ASK_LIMIT ?? 100)
+// 周回顾：每天最多生成几次（同一批记忆有缓存，正常用户一天点一次，10 次足够容错）
+const AI_DAILY_WEEKLY_LIMIT = Number(process.env.AI_DAILY_WEEKLY_LIMIT ?? 10)
+const WEEKLY_WINDOW_MS = 7 * 86400000
+// 少于 5 条没有"一周"的感觉，硬凑一段反而假
+const WEEKLY_MIN_ITEMS = 5
+// 交给模型的条数上限（一周写 20 条以上的人不少，全塞进去既贵又稀释重点）
+const WEEKLY_MAX_DOCS = 20
+// 回顾缓存：同一批记忆只生成一次；键里带条数与最新 id，新写一条就自动失效
+const weeklyCache = new Map()
 
 // 私信: 单条长度上限 + 按用户每分钟条数上限。
 // 只靠 IP 限流挡不住"登录后换个姿势持续刷"的场景, 因此这里按 uid 再限一层。
@@ -466,6 +487,36 @@ async function requestImage(prompt) {
 
 // 业务错误: 带 isBiz 标记, 其 message 可以安全回显给前端
 const err = (msg) => Object.assign(new Error(msg), { isBiz: true })
+
+/**
+ * Unix 毫秒 → 东八区的年月日。
+ *
+ * ★ 不用 SQL 的 strftime('%m-%d', created_at)：
+ *   ① created_at 是毫秒整数，strftime 认不出来（读出 null）；
+ *   ② 就算换成 'unixepoch'，服务器 TZ 是 UTC 时，晚上 8 点之后会被算到"明天"，
+ *      用户看到的「今天」和程序认定的不是同一天。
+ *   所有用户都在国内，直接固定 +08:00，行为和用户手机上的日期一致。
+ */
+function cstParts(ms) {
+  const d = new Date(Number(ms) + 8 * 3600 * 1000)
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() }
+}
+
+const pad2 = (n) => String(n).padStart(2, '0')
+
+/**
+ * 记忆胶囊的「可见」条件（SQL 片段）。
+ *
+ * 胶囊 = 写到未来某一天才开启的记忆（memory_item.unlock_at 是开启时刻的 Unix 毫秒）。
+ * 到点自动解锁：所有读取路径都拼上这段条件就够了，不需要任何定时任务/后台线程。
+ * 直接内联时间戳（不是绑定参数）—— 调用点常常一次拼好几个子查询，参数顺序太难维护，
+ * 而这里是个纯数字，没有注入风险。
+ *
+ * @param {string} a 表别名，默认 i
+ */
+function unlockedCond(a = 'i') {
+  return `(${a}.unlock_at = 0 OR ${a}.unlock_at <= ${Date.now()})`
+}
 
 // 音频魔数嗅探: 识别 ogg/mp3/wav/flac/m4a, 加密音乐文件(QQ .mgg / 网易云 .ncm 等)直接判假
 function sniffAudio(buf) {
@@ -693,8 +744,66 @@ async function userPhotoToDataUrl(itemId) {
   return { dataUrl: '', skippedSmall }
 }
 
-async function coverToDataUrl(item) {
-  const cover = String(item.ai_cover || '').trim()
+// ---------------------------------------------------------------------------
+// 照片的「AI 视角」：让模型看一眼照片，把画面写成一句话存进 memory_item.photo_note，
+// 之后的语义检索、「问拾光」、搜索框都能命中照片里的东西（见 photoVision.js 的说明）。
+// ---------------------------------------------------------------------------
+
+/** 这条记忆里能交给模型的照片磁盘路径（按 sort 顺序，最多 max 张） */
+function photoAbsPaths(itemId, max = 2) {
+  const rows = db
+    .prepare("SELECT url FROM memory_media WHERE memory_id = ? AND type = 1 AND url LIKE '/uploads/%' ORDER BY sort ASC")
+    .all(itemId)
+  const out = []
+  for (const row of rows) {
+    if (out.length >= max) break
+    const rel = String(row.url).slice(9).split('?')[0].split('#')[0]
+    const abs = path.join(uploadsDir, rel)
+    if (fs.existsSync(abs)) out.push(abs)
+  }
+  return out
+}
+
+/** 给一条记忆写照片描述；返回描述文本（失败/没图/没额度都返回 ''） */
+async function describePhotoForItem(uid, itemId, opts = {}) {
+  const item = db.prepare('SELECT id, space_id, photo_note FROM memory_item WHERE id = ?').get(Number(itemId) || 0)
+  if (!item) return ''
+  const abs = photoAbsPaths(item.id, 2)
+  if (!abs.length) return ''
+  const key = keyDashscope()
+  if (!key) return ''
+  // 同一张照片描述是稳定的，已写过就不再花钱；用户点「重新看」时 force 才重算
+  if (!opts.force && String(item.photo_note || '').trim()) return String(item.photo_note)
+  if (!takeQuota('vision', uid, AI_DAILY_VISION_LIMIT)) {
+    if (opts.strict) throw err(`今天让 AI 看照片的次数用完了（每天 ${AI_DAILY_VISION_LIMIT} 张），明天再来吧`)
+    return ''
+  }
+  const note = await describePhotos(abs, { key, baseUrl: DASHSCOPE_BASE_URL })
+  if (!note) {
+    if (opts.strict) throw err('没看清这张照片，换一张更清楚的试试')
+    return ''
+  }
+  db.prepare('UPDATE memory_item SET photo_note = ? WHERE id = ?').run(note, item.id)
+  return note
+}
+
+/**
+ * 保存记忆后顺手补一张照片描述。
+ * **不 await**：保存记忆不能被看图的 1~2 秒拖住，失败也完全不影响这条记忆。
+ * 隐私开关要挡：照片里的内容和正文一样属于「我的日记」，关掉 ai_read_memory 就不该发出去。
+ */
+function autoDescribePhoto(uid, itemId) {
+  try {
+    if (!keyDashscope()) return
+    if (!aiAllowed(uid, 'reply')) return
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) return
+  } catch {
+    return
+  }
+  describePhotoForItem(uid, itemId).catch((e) => console.warn('[photo/auto] 跳过:', e?.message || e))
+}
+
+async function coverToDataUrl(item) {  const cover = String(item.ai_cover || '').trim()
   if (!cover || cover.startsWith('data:')) {
     throw err('这条记忆还没有可参考的图片, 请先上传一张照片或生成 AI 封面')
   }
@@ -776,12 +885,98 @@ function fallbackTitle(text) {
   if (!t) return '未命名的记忆'
   return t.slice(0, TITLE_MAX_CHARS)
 }
+
+// ---------------------------------------------------------------------------
+// 本周回顾的统计与「规则版」文案
+// 规则版的意义：没密钥、模型超时、用户关掉「AI 读我的记忆」时，入口不能变成
+// "点了一下什么也没发生"。数字和岛屿名本来就是库里现成的，拼一段话完全不花钱。
+// （pad2 在上面已经定义过，直接复用）
+// ---------------------------------------------------------------------------
+
+/** 这条记忆该显示哪一天：优先用户填的 entry_date，其次创建时间 */
+function dateOfRow(r) {
+  const raw = String(r.entry_date || '').trim()
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10)
+  const d = new Date(Number(r.created_at) || 0)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+function snippetOf(r) {
+  return String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 46)
+}
+
+/** 一周的骨架数据：写了几天、散在几座岛、情绪分布、最值得回看的 3 条 */
+function weeklyStat(rows) {
+  const days = new Set()
+  const islands = new Map()
+  const moods = new Map()
+  for (const r of rows) {
+    days.add(dateOfRow(r))
+    const isle = String(r.space_name || r.space_raw || '记忆空间')
+    islands.set(isle, (islands.get(isle) || 0) + 1)
+    const m = String(r.mood || '').trim()
+    if (m) moods.set(m, (moods.get(m) || 0) + 1)
+  }
+  const topIsland = [...islands.entries()].sort((a, b) => b[1] - a[1])[0] || ['', 0]
+  // 「值得回看」按正文长度挑：写得越具体的内容，回看时越有画面感
+  const top = [...rows]
+    .filter((r) => String(r.content || '').trim().length > 0 || String(r.photo_note || '').trim())
+    .sort((a, b) => String(b.content || '').length - String(a.content || '').length)
+    .slice(0, 3)
+    .sort((a, b) => Number(b.created_at) - Number(a.created_at))
+  const first = dateOfRow(rows[0])
+  const last = dateOfRow(rows[rows.length - 1])
+  const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`
+  return {
+    days: days.size,
+    islands: islands.size,
+    moods: [...moods.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m]) => m),
+    topIslandName: topIsland[0],
+    topIslandCount: topIsland[1],
+    titleOfRule: first === last ? `${md(first)} 这一天` : `${md(first)} – ${md(last)} 的这一周`,
+    top,
+  }
+}
+
+function weeklyRuleText(rows, stat) {
+  const parts = [`这七天你写下了 ${rows.length} 条记忆，`]
+  parts.push(stat.islands > 1 ? `散在 ${stat.islands} 座小岛上，` : `都在「${stat.topIslandName}」里，`)
+  if (stat.topIslandCount > 1 && stat.islands > 1) parts.push(`其中「${stat.topIslandName}」占得最多（${stat.topIslandCount} 条）。`)
+  else parts.push('一天一天，都没白过。')
+  if (stat.days > 1) parts.push(`中间有 ${stat.days} 天留下了字迹。`)
+  if (stat.moods.length) parts.push(`最多的心情是「${stat.moods[0]}」。`)
+  parts.push('点开下面三条，或者往下翻这一周的日记。')
+  return parts.join('')
+}
+
+/** 规则版回顾（无密钥 / 模型失败 / 隐私开关关闭时用；degraded 由调用方覆盖） */
+function ruleOut(base, stat, rows) {
+  return {
+    ...base,
+    degraded: 'nokey',
+    ai: false,
+    title: stat.titleOfRule,
+    text: weeklyRuleText(rows, stat),
+    highlights: stat.top.map((r) => ({
+      id: r.id,
+      title: r.title || '未命名',
+      date: dateOfRow(r),
+      snippet: snippetOf(r),
+    })),
+  }
+}
+
 /** 依据正文生成标题；任何异常都退回 fallbackTitle */
-async function generateTitle(content, entryDate) {
+async function generateTitle(content, entryDate, uid) {
   const text = String(content || '')
     .replace(/\s+/g, ' ')
     .trim()
   if (!text) return '未命名的记忆'
+  // ★ 隐私开关同样管这里：标题也是"把正文发给模型"。
+  //   用户关掉「允许 AI 读取我的记忆」后，如果只用开关挡住问答和语义检索、
+  //   却让每条新记忆照样把正文发出去，那这个开关就是假的。
+  //   关掉时的代价只是标题变成正文开头几个字（fallbackTitle），可接受。
+  if (uid && !Number(ensureUserSettings(uid).ai_read_memory)) return fallbackTitle(text)
   if (!keyDeepseek()) return fallbackTitle(text)
   try {
     const r = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
@@ -934,7 +1129,12 @@ function nextItemIslandArt(uid) {
 
 // 校验条目岛屿操作归属: 条目 -> 所属空间 -> 用户
 function mustItemOwner(itemId, uid) {
-  const item = db.prepare('SELECT i.*, s.user_id AS owner_id FROM memory_item i JOIN memory_space s ON s.id = i.space_id WHERE i.id = ?').get(itemId)
+  // ★ Number(itemId) || 0：传 undefined / null / "" 时 node:sqlite 会抛 TypeError
+  //   （"Provided value cannot be bound"），前端只看到"服务器内部错误"，
+  //   完全不知道是参数没带。先归一再查，才能给出人话。
+  const id = Number(itemId) || 0
+  if (!id) throw err('没有指定是哪条记忆')
+  const item = db.prepare('SELECT i.*, s.user_id AS owner_id FROM memory_item i JOIN memory_space s ON s.id = i.space_id WHERE i.id = ?').get(id)
   if (!item) throw err('记忆不存在')
   if (item.owner_id !== uid) throw err('只能操作自己的记忆')
   return item
@@ -1376,10 +1576,29 @@ const handlers = {
     }
   },
 
+  // ---------- AI 看照片：把画面写成一句话（供检索 / 问答命中，也直接展示给用户看） ----------
+  // 用户主动点「让拾光看看这张照片」= 显式授权，不受 ai_read_memory 限制（保存时的自动补才受）。
+  'ai/photo/describe': async (p, uid, req) => {
+    guard(req, 'ai/photo/describe', 20, 60_000, '看图太频繁了，歇一会儿再试')
+    if (!uid) throw err('请先登录后再让 AI 看照片')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
+    if (!keyDashscope()) throw err('服务端未配置看图密钥(DASHSCOPE_API_KEY)')
+    const id = Number(p.id) || 0
+    if (!id) throw err('没有指定是哪条记忆')
+    const item = db.prepare('SELECT id, space_id FROM memory_item WHERE id = ?').get(id)
+    if (!item) throw err('记忆不存在')
+    mustSpaceOwner(item.space_id, uid)
+    if (!photoAbsPaths(item.id, 2).length) throw err('这条记忆里还没有能看的照片（太大的图会跳过）')
+    const note = await describePhotoForItem(uid, item.id, { force: !!p.force, strict: true })
+    return { id: item.id, note }
+  },
+
   // ---------- AI 语音识别(语音输入): 浏览器录好的 WAV(dataURL) 交给 DashScope qwen3-asr-flash 转文字 ----------
   'ai/asr': async (p, uid, req) => {
     guard(req, 'ai/asr', 20, 60_000, '语音识别太频繁, 请稍后再试')
     if (!uid) throw err('请先登录后再使用语音输入')
+    // 语音识别走的是同一家 DashScope 额度，AI 对话被关掉时也要跟着关
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
     if (!keyDashscope()) throw err('服务端未配置语音识别密钥(DASHSCOPE_API_KEY)')
     const dataUrl = String(p.dataUrl || '')
     const m = /^data:audio\/wav;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
@@ -2029,8 +2248,11 @@ const handlers = {
       if (it) items = [it]
     } else if (s.space_id) {
       // 分享整座岛: 岛内条目可能不少, 用批量版避免每条一次 SQL
+      // (胶囊未到开启时间的一律不给 —— 分享页是公开的, 更不能提前漏出去)
       const rows = db
-        .prepare('SELECT * FROM memory_item WHERE space_id = ? ORDER BY created_at DESC, id DESC')
+        .prepare(
+          `SELECT * FROM memory_item i WHERE space_id = ? AND ${unlockedCond('i')} ORDER BY created_at DESC, id DESC`,
+        )
         .all(s.space_id)
       const media = mediaOfMany(rows.map((r) => r.id))
       items = rows.map((r) => ({ ...r, media: media.get(r.id) || [] }))
@@ -2141,6 +2363,71 @@ const handlers = {
     if (space.user_id !== uid) throw err('只能查看自己的空间')
     return space
   },
+  // ---- 那年今日 / 年度回顾 ----
+  // 今天这个日子在**往年**写下的记忆，跨全部空间（用户可能在别的岛上写过）。
+  // 只算往年：今天刚写的不能叫「那年今日」。
+  // 顺带返回「今年写了多少条」——一条都没有那年今日时，前端退成年度回顾的一句。
+  'memory/onthisday': (_p, uid) => {
+    const now = cstParts(Date.now())
+    const rows = db
+      .prepare(
+        `SELECT i.id, i.space_id, i.title, i.content, i.ai_cover, i.created_at,
+                COALESCE(NULLIF(s.island_name, ''), s.name) AS island_name
+         FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+         WHERE s.user_id = ? AND ${unlockedCond('i')} ORDER BY i.created_at DESC`
+      )
+      .all(uid)
+    const items = []
+    let yearCount = 0
+    for (const r of rows) {
+      const t = cstParts(r.created_at)
+      if (t.y === now.y) yearCount++
+      if (t.m === now.m && t.d === now.d && t.y < now.y) {
+        items.push({ ...r, years_ago: now.y - t.y, ymd: `${t.y}-${pad2(t.m)}-${pad2(t.d)}` })
+      }
+    }
+    // 「允许 AI 生成阶段性总结」是这块的开关：关掉就只给纯统计（这一年写了 N 条），
+    // 不再带任何"总结性"的措辞。没设置过的一律按开。
+    const st = db.prepare('SELECT ai_summary FROM user_settings WHERE user_id = ?').get(uid)
+    return {
+      today: `${pad2(now.m)}-${pad2(now.d)}`,
+      year: now.y,
+      items, // 已按时间倒序：最近的一个往年在前
+      yearsAgo: items.length ? items[0].years_ago : 0,
+      yearCount,
+      total: rows.length,
+      summaryOn: !st || st.ai_summary !== 0,
+    }
+  },
+  // ---- 记忆胶囊（写给未来某天，到点才开启）----
+  // 只返回「还没开启」的那些，而且**不带标题/正文**：胶囊的乐趣全在拆开那一刻，
+  // 提前把内容发给前端等于自己剧透。心情和所属岛不泄露内容，反而有点仪式感，留着。
+  'memory/capsule/list': (_p, uid) => {
+    const ts = Date.now()
+    const rows = db
+      .prepare(
+        `SELECT i.id, i.space_id, i.unlock_at, i.created_at, i.mood,
+                COALESCE(NULLIF(s.island_name, ''), s.name) AS island_name
+           FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+          WHERE s.user_id = ? AND i.unlock_at > ?
+          ORDER BY i.unlock_at ASC, i.id ASC`
+      )
+      .all(uid, ts)
+    return rows.map((r) => ({
+      ...r,
+      // 还剩几天（不足一天按 1 算，别显示"0 天后开启"）
+      days_left: Math.max(1, Math.ceil((r.unlock_at - ts) / 86400000)),
+    }))
+  },
+  // 提前拆封（自己写的，后悔了/日期设错了给条活路）。拆完就等同普通记忆，进列表进房间。
+  'memory/capsule/open': (p, uid) => {
+    const item = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(p.id)
+    if (!item) throw err('记忆不存在')
+    mustSpaceOwner(item.space_id, uid)
+    if (!Number(item.unlock_at)) throw err('这条不是胶囊')
+    db.prepare('UPDATE memory_item SET unlock_at = 0, updated_at = ? WHERE id = ?').run(now(), item.id)
+    return itemWithMeta(item.id)
+  },
   // 我的全部记忆条目(跨空间), 记忆库主页数据源
   // island_name = 这座岛在「我的记忆空间」里显示的名字（可能被用户改过），
   //   记忆库的第二栏下拉就是按它筛的；space_name 是内部空间名，第一栏用它。
@@ -2151,7 +2438,7 @@ const handlers = {
                 COALESCE(NULLIF(s.island_name, ''), s.name) AS island_name,
                 s.user_id AS owner_id
          FROM memory_item i JOIN memory_space s ON s.id = i.space_id
-         WHERE s.user_id = ? ORDER BY i.created_at DESC, i.id DESC`
+         WHERE s.user_id = ? AND ${unlockedCond('i')} ORDER BY i.created_at DESC, i.id DESC`
       )
       .all(uid)
     const media = mediaOfMany(rows.map((r) => r.id))
@@ -2169,6 +2456,7 @@ const handlers = {
          JOIN memory_space s ON s.id = i.space_id
          LEFT JOIN user u ON u.id = s.user_id
          WHERE i.is_public = 1
+           AND ${unlockedCond('i')}
          ORDER BY (CASE WHEN i.shared_at > 0 THEN i.shared_at ELSE i.created_at END) DESC, i.id DESC LIMIT 100`
       )
       .all()
@@ -2251,16 +2539,18 @@ const handlers = {
         `SELECT s.id, s.id AS space_id, s.name AS space_name,
                 s.island_name, s.island_tip, s.island_art, s.created_at,
                 (SELECT COUNT(*) FROM memory_item i WHERE i.space_id = s.id) AS item_count,
-                (SELECT i.title FROM memory_item i WHERE i.space_id = s.id
+                (SELECT COUNT(*) FROM memory_item i WHERE i.space_id = s.id AND ${unlockedCond('i')}) AS open_count,
+                (SELECT COUNT(*) FROM memory_item i WHERE i.space_id = s.id AND i.unlock_at > ${Date.now()}) AS locked_count,
+                (SELECT i.title FROM memory_item i WHERE i.space_id = s.id AND ${unlockedCond('i')}
                   ORDER BY i.created_at DESC, i.id DESC LIMIT 1) AS title,
                 (SELECT CASE WHEN i.ai_video IS NOT NULL AND i.ai_video != '' THEN 1 ELSE 0 END
-                  FROM memory_item i WHERE i.space_id = s.id
+                  FROM memory_item i WHERE i.space_id = s.id AND ${unlockedCond('i')}
                   ORDER BY i.created_at DESC, i.id DESC LIMIT 1) AS ai_video,
                 (SELECT m.url FROM memory_media m JOIN memory_item i ON i.id = m.memory_id
-                  WHERE i.space_id = s.id AND m.type = 3
+                  WHERE i.space_id = s.id AND m.type = 3 AND ${unlockedCond('i')}
                   ORDER BY m.id DESC LIMIT 1) AS user_video,
                 (SELECT m.url FROM memory_media m JOIN memory_item i ON i.id = m.memory_id
-                  WHERE i.space_id = s.id AND m.type = 2
+                  WHERE i.space_id = s.id AND m.type = 2 AND ${unlockedCond('i')}
                   ORDER BY m.id DESC LIMIT 1) AS user_audio
          FROM memory_space s
          WHERE s.user_id = ?
@@ -2304,26 +2594,267 @@ const handlers = {
   //   放在列表里等于让所有人打开记忆库都等 1 秒。前端只在**字面搜不到**时才来问这里。
   // 返回 disabled:true = 没配密钥/额度用尽，前端照常显示「没有找到」。
   // ---------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------
+  // 本周回顾：把最近 7 天的碎片拢成一段话
+  //
+  // 为什么值得做：记忆库越写越厚，用户反而越来越少回看 —— 单条点开像翻旧账，
+  // 一次看七天的「拢起来的那一段」才是他真正想要的东西（"这周我在过什么日子"）。
+  // 所以它不是摘要接口，是一个**消费入口**：给标题 + 一段话 + 3 条值得回看的原文。
+  //
+  // 几个刻意的取舍：
+  //   · 按 created_at 取「最近 7 天写下的」而不是 entry_date —— 用户补写旧日期也算这周写的东西；
+  //   · 至少 5 条才出回顾（少于 5 条没有"一周"的感觉，硬凑反而假）；
+  //   · 没密钥 / 关了隐私开关 → 退回规则版（仍是完整可用的文案），入口不会"点了没反应"；
+  //   · 同一批记忆只生成一次（缓存键带条数与最新 id，新写一条自动失效），反复点不重复烧钱。
+  // ---------------------------------------------------------------------------
+  'memory/weekly/review': async (p, uid, req) => {
+    guard(req, 'memory/weekly', 8, 60_000, '回顾得有点勤，歇一会儿再看')
+    if (!uid) throw err('请先登录')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
+    const ts = now()
+    const from = ts - WEEKLY_WINDOW_MS
+    // 未开启的胶囊不进回顾（和检索/问答同一条规矩：提前看到就不叫封存了）
+    const rows = db
+      .prepare(
+        `SELECT i.id, i.title, i.content, i.entry_date, i.created_at, i.mood, i.type, i.photo_note,
+                s.island_name AS space_name, s.name AS space_raw
+           FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+          WHERE s.user_id = ?
+            AND i.created_at >= ? AND i.created_at <= ?
+            AND (i.unlock_at = 0 OR i.unlock_at <= ?)
+          ORDER BY i.created_at ASC`,
+      )
+      .all(uid, from, ts, ts)
+    if (rows.length < WEEKLY_MIN_ITEMS) {
+      return { enough: false, count: rows.length, need: WEEKLY_MIN_ITEMS }
+    }
+    const stat = weeklyStat(rows)
+    const base = {
+      enough: true,
+      count: rows.length,
+      from,
+      to: ts,
+      days: stat.days,
+      islands: stat.islands,
+      moods: stat.moods,
+    }
+    const key = `${uid}:${rows.length}:${rows[rows.length - 1].id}`
+    // 隐私开关优先于缓存：刚关掉「AI 读我的记忆」却看到一整段 AI 写的回顾，
+    // 用户会以为开关没生效。关掉时直接给规则版，也**不读也不写** AI 版缓存。
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) return ruleOut(base, stat, rows)
+    const cached = weeklyCache.get(key)
+    if (cached) return { ...cached, ...base, cached: true }
+
+    const usable = rows.length > WEEKLY_MAX_DOCS ? rows.slice(-WEEKLY_MAX_DOCS) : rows
+    // 没密钥 → 规则版：仍然给一段话，只是不调模型
+    if (!keyDeepseek()) {
+      const out = ruleOut(base, stat, rows)
+      weeklyCache.set(key, out)
+      return out
+    }
+    if (!takeQuota('weekly', uid, AI_DAILY_WEEKLY_LIMIT)) throw err('今天的回顾次数用完了，明天再来看吧')
+
+    const docs = usable
+      .map((r, i) => {
+        const body = String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+        return `【${i + 1}】${dateOfRow(r)}｜${r.title || '未命名'}\n${body || '（无正文）'}`
+      })
+      .join('\n\n')
+    let parsed = null
+    try {
+      const res = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyDeepseek()}` },
+        body: JSON.stringify({
+          model: DEEPSEEK_MODEL,
+          temperature: 0.7,
+          max_tokens: 700,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你在帮用户回看最近七天的日记。只依据给出的【资料】，不要编造没写过的地点/人物/事件。\n' +
+                '输出 JSON：{"title":"","text":"","highlights":[1,2,3]}\n' +
+                '· title：6~12 个字，要具体、像一句小标题（例如「把台灯修好了」「连着三天在雨里走」），' +
+                '禁止使用「本周回顾」「这一周」「时光飞逝」这类套话。\n' +
+                '· text：100~160 字，用第二人称「你」，像老朋友替你回看：先说这一周的重心是什么，' +
+                '再挑一两个具体细节（带日期或物件名），最后轻轻收一句。不要逐条罗列、不要点评好坏、' +
+                '不要用表情符号、不要用「首先/其次」。\n' +
+                '· highlights：从资料里挑 3 条最值得回看的编号（1 开始的整数，必须是资料里存在的编号）。',
+            },
+            { role: 'user', content: `资料（最近七天，共 ${usable.length} 条）：\n\n${docs}` },
+          ],
+        }),
+        signal: AbortSignal.timeout(45_000),
+      })
+      const j = await res.json().catch(() => null)
+      if (!res.ok || !j) throw new Error(`deepseek ${res.status}`)
+      const raw = String(j.choices?.[0]?.message?.content ?? '')
+        .replace(/^\s*```(?:json)?\s*/i, '')
+        .replace(/\s*```\s*$/i, '')
+      const s = raw.indexOf('{')
+      const e = raw.lastIndexOf('}')
+      if (s >= 0 && e > s) parsed = JSON.parse(raw.slice(s, e + 1))
+    } catch (e) {
+      console.warn('[weekly] 生成失败, 退回规则版:', e?.message || e)
+    }
+
+    if (!parsed || !String(parsed.text || '').trim()) {
+      const out = { ...ruleOut(base, stat, rows), degraded: 'ai' }
+      weeklyCache.set(key, out)
+      return out
+    }
+
+    // highlights 是模型给的编号：必须落在 1..usable.length 里（它偶尔会给出资料外的数字）
+    const picked = []
+    const seen = new Set()
+    for (const n of Array.isArray(parsed.highlights) ? parsed.highlights : []) {
+      const idx = Number(n) - 1
+      if (!Number.isInteger(idx) || idx < 0 || idx >= usable.length || seen.has(idx)) continue
+      seen.add(idx)
+      const r = usable[idx]
+      picked.push({ id: r.id, title: r.title || '未命名', date: dateOfRow(r), snippet: snippetOf(r) })
+      if (picked.length >= 3) break
+    }
+    const out = {
+      ...base,
+      degraded: '',
+      ai: true,
+      title: String(parsed.title || '').trim().slice(0, 16) || stat.titleOfRule,
+      text: String(parsed.text || '').trim().slice(0, 400),
+      highlights: picked.length ? picked : stat.top.map((r) => ({ id: r.id, title: r.title || '未命名', date: dateOfRow(r), snippet: snippetOf(r) })),
+    }
+    weeklyCache.set(key, out)
+    if (weeklyCache.size > 300) weeklyCache.clear()
+    return out
+  },
+
   'memory/semantic-search': async (p, uid, req) => {
     guard(req, 'memory/semantic', 40, 60_000, '搜索太频繁了，喘口气再搜')
     if (!uid) throw err('请先登录')
+    // 语义检索要调 embedding 模型：AI 被关掉时静默退回字面搜索（不报错、不弹设置，
+    // 否则用户在搜索框里按回车会突然收到一条"AI 已被限制"）
+    if (!aiAllowed(uid, 'reply')) return { ids: [], scored: [], disabled: true }
+    // 语义搜索要把正文送去算向量，属于"AI 读取我的记忆"，隐私开关关掉就不做，
+    // 返回 disabled 让前端照常显示"没有找到"（不提示开关，免得搜索时突然弹隐私设置）
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) {
+      return { ids: [], scored: [], disabled: true }
+    }
     const q = String(p.q || '').trim()
     if (q.length < 2) return { ids: [], scored: [], disabled: false }
     const r = await semanticSearchMemory(uid, q)
     if (!r) return { ids: [], scored: [], disabled: true }
     return { ...r, disabled: false }
   },
+  // ---------------------------------------------------------------------------
+  // 问拾光：用一句大白话问自己过去的事（「我第一次看海是什么时候」）
+  //
+  // 和搜索的区别不是"更好搜"，而是**换了一种问法**：搜索要找的是字面，
+  // 这里要的是"读完那几条日记再回答"。所以接口返回的是「一句话 + 引用来源」，
+  // 引用让用户可以自己核对 —— AI 说错话时，一眼能看到它是从哪条记忆读出来的。
+  // 限流比搜索更严（每分钟 8 次）：每次都要真金白银调一次大模型。
+  // 没配密钥时返回 degraded:'nokey' + 候选列表，前端照常可用。
+  // ---------------------------------------------------------------------------
+  'memory/ask': async (p, uid, req) => {
+    guard(req, 'memory/ask', 15, 60_000, '问得有点快，让拾光翻完再问下一句吧')
+    if (!uid) throw err('请先登录')
+    // 和 ai/chat 同一道闸门：管理员/用户关掉 AI 对话后，不能靠"换个入口"继续烧模型额度
+    if (!aiAllowed(uid, 'reply')) throw err('AI 对话功能已被管理员限制, 如有疑问请联系管理员')
+    // 隐私设置「允许 AI 读取我的记忆」必须真的管用：关掉之后，
+    // 不能一边跟用户保证"AI 不读你的日记"，一边又让「问拾光」把正文喂给模型。
+    // 语义搜索同理（它会把正文送去算向量），一并挡在这里。
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) {
+      throw err('你在隐私设置里关掉了「允许 AI 读取我的记忆」，打开后再来问我')
+    }
+    const q = String(p.q || '').trim()
+    if (q.length < 2) throw err('想问点什么？至少写两个字')
+    // 按人头的每日额度：IP 限流挡不住"登录后换个姿势刷"，这一层直接挡住脚本
+    if (!takeQuota('ask', uid, AI_DAILY_ASK_LIMIT)) {
+      throw err(`今天问得够多了，明天再来翻吧（每天 ${AI_DAILY_ASK_LIMIT} 次）`)
+    }
+    return askMemory(uid, q, {
+      deepseekKey: keyDeepseek(),
+      baseUrl: DEEPSEEK_BASE_URL,
+      model: DEEPSEEK_MODEL,
+      // 追问：前端带上最近几轮问答（只是文本，服务端不存库）；
+      // prevIds 是上一轮引用过的那几条记忆，追问时直接沿用，别再重新检索。
+      history: Array.isArray(p.history) ? p.history : [],
+      prevIds: Array.isArray(p.prevIds) ? p.prevIds : [],
+    })
+  },
+
+  // 流式版「问拾光」：权限、限流、隐私检查与 memory/ask 一模一样，只是把回答一段段推回去。
+  // 为什么另开一个 action 而不是给 memory/ask 加参数：老客户端只认 JSON，
+  // 原来的返回结构和回归脚本都不用跟着改。
+  'memory/ask/stream': async (p, uid, req) => {
+    // 和 memory/ask 共用同一个限流桶，切到流式不能凭空多一倍配额
+    guard(req, 'memory/ask', 15, 60_000, '问得有点快，让拾光翻完再问下一句吧')
+    if (!uid) throw err('请先登录')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 对话功能已被管理员限制, 如有疑问请联系管理员')
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) {
+      throw err('你在隐私设置里关掉了「允许 AI 读取我的记忆」，打开后再来问我')
+    }
+    const q = String(p.q || '').trim()
+    if (q.length < 2) throw err('想问点什么？至少写两个字')
+    if (!takeQuota('ask', uid, AI_DAILY_ASK_LIMIT)) {
+      throw err(`今天问得够多了，明天再来翻吧（每天 ${AI_DAILY_ASK_LIMIT} 次）`)
+    }
+
+    // 有些反向代理会攒够一整块才转发，SSE 就变成"一次性出现"；这两个头专门关掉它
+    const res = req.res
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    const send = (obj) => {
+      try {
+        res.write(`data: ${JSON.stringify(obj)}\n\n`)
+      } catch {
+        /* 前端已经断开，继续算完也送不出去，不必抛错 */
+      }
+    }
+    let result
+    try {
+      result = await askMemoryStream(uid, q, {
+        deepseekKey: keyDeepseek(),
+        baseUrl: DEEPSEEK_BASE_URL,
+        model: DEEPSEEK_MODEL,
+        history: Array.isArray(p.history) ? p.history : [],
+        prevIds: Array.isArray(p.prevIds) ? p.prevIds : [],
+        onDelta: (t) => send({ t }),
+      })
+    } catch (e) {
+      // 头已经发出去了，没法再回 500 JSON，只能作为一条错误事件收尾
+      send({ done: true, answer: '这次没问出来，稍后再试一次', ai: false, degraded: 'ai', sources: [], scanned: 0, tokens: 0 })
+      try {
+        res.end()
+      } catch {}
+      throw e
+    }
+    send({ done: true, ...result })
+    try {
+      res.end()
+    } catch {}
+    return undefined
+  },
 
   'memory/item/list': (p, uid) => {
     const space = getSpace(p.space_id)
     if (!space) throw err('记忆空间不存在')
     if (space.user_id !== uid && space.is_public !== 1) throw err('该空间未公开')
-    return db.prepare('SELECT * FROM memory_item WHERE space_id = ? ORDER BY created_at DESC').all(p.space_id)
+    return db
+      .prepare(`SELECT * FROM memory_item i WHERE space_id = ? AND ${unlockedCond('i')} ORDER BY created_at DESC`)
+      .all(p.space_id)
   },
   'memory/item/detail': (p, uid) => {
     const item = itemWithMeta(p.id)
     if (!item) throw err('记忆不存在')
     if (!(item.owner_id === uid || item.is_public === 1 || item.space_public === 1)) throw err('无权查看')
+    // 胶囊未到开启时间：连主人自己也不给看（否则"到点才拆"就没意义了）
+    if (Number(item.unlock_at) > now()) throw err('这颗胶囊还没到开启时间，先等一等吧 ⏳')
     return item
   },
   'memory/item/create': async (p, uid) => {
@@ -2358,15 +2889,30 @@ const handlers = {
     // 标题：调用方没给才由 AI 读正文生成（失败自动降级为"正文开头几个字"，见 generateTitle）。
     // 留这个口子是为了兼容脚本/老客户端 —— 它们照旧传 title，行为不变；
     // 前端「添加记忆」弹窗已经不带标题栏了，走的就是 AI 生成这条路。
-    const title = String(p.title || '').trim() || (await generateTitle(p.content, p.entry_date))
+    const title = String(p.title || '').trim() || (await generateTitle(p.content, p.entry_date, uid))
+    // ★ 记忆胶囊：unlock_at = 开启时刻(Unix 毫秒)。0 / 不传 = 普通记忆。
+    //   胶囊在开启前对所有读取路径都不可见（见 unlockedCond），所以它天然不能公开：
+    //   这里直接压掉 is_public，别指望前端记得不勾。
+    const ts = now()
+    let unlockAt = Number(p.unlock_at) || 0
+    let isPublic = p.is_public ? 1 : 0
+    if (unlockAt > 0) {
+      // 至少 5 分钟之后（"封存一分钟"没有意义，反而像 bug），最多 20 年（防手滑输错年份）
+      if (unlockAt < ts + 5 * 60 * 1000) throw err('开启时间至少要在 5 分钟之后')
+      if (unlockAt > ts + 20 * 365 * 24 * 3600 * 1000) throw err('开启时间最多 20 年之后')
+      const c = db
+        .prepare(`SELECT COUNT(*) AS c FROM memory_item i WHERE space_id = ? AND i.unlock_at > ${ts}`)
+        .get(space.id).c
+      if (c >= 30) throw err('这座岛上最多封存 30 颗胶囊，先等其中一些开启吧 ⏳')
+      isPublic = 0
+    } else unlockAt = 0
     // ★ 2026-10-27：隐私设置里选「创建时手动选择」的用户，可以在新建时直接勾公开。
     //   这种情况下要和「分享到广场」一致地把 shared_at 记上（广场按它排时间、卡片也显示分享时间），
     //   否则 is_public=1 但 shared_at=0，排序只能兜底用创建时间。
-    const ts = now()
     const r = db
       .prepare(
-        `INSERT INTO memory_item (space_id, title, content, mood, weather, tags, is_public, kind, author, entry_date, type, position_x, position_y, rotation, ai_cover, ai_denied, island_art, created_at, updated_at, shared_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO memory_item (space_id, title, content, mood, weather, tags, is_public, kind, author, entry_date, type, position_x, position_y, rotation, ai_cover, ai_denied, island_art, created_at, updated_at, shared_at, unlock_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         space.id,
@@ -2375,7 +2921,7 @@ const handlers = {
         p.mood || '',
         p.weather || '',
         p.tags || '',
-        p.is_public ? 1 : 0,
+        isPublic,
         p.kind || 'memory',
         p.author || '',
         p.entry_date || '',
@@ -2388,7 +2934,8 @@ const handlers = {
         ISLAND_ART_KEYS.has(p.island_art) ? p.island_art : nextItemIslandArt(uid),
         ts,
         ts,
-        p.is_public ? ts : 0
+        isPublic ? ts : 0,
+        unlockAt
       )
     if (Array.isArray(p.media) && p.media.length) {
       const ins = db.prepare(
@@ -2419,15 +2966,20 @@ const handlers = {
         console.warn('[square/project] 新记忆投影失败(已忽略):', e.message)
       }
     }
-    // 3D 房间摆件：保存记忆后后台算「该放哪件家具」（AI 失败自动规则兜底，不阻断主流程）
-    try {
-      await ensureRoomProp(uid, item)
-    } catch (e) {
-      console.warn('[room/plan] 创建记忆后摆件生成失败(已忽略):', e.message)
+    // 3D 房间摆件：保存记忆后后台算「该放哪件家具」（AI 失败自动规则兜底，不阻断主流程）。
+    // ★ 胶囊先不摆：未开启的东西不该在房间里出现（到点后第一次读布局会整间重排补上）。
+    if (unlockAt <= 0) {
+      try {
+        await ensureRoomProp(uid, item)
+      } catch (e) {
+        console.warn('[room/plan] 创建记忆后摆件生成失败(已忽略):', e.message)
+      }
     }
     // from_ai: 小橘自己整理出来的日记 —— 给「记忆库」点亮红点，
     // 否则用户根本不知道后台多了一篇，只能靠翻列表发现。
     if (p.from_ai) bumpBadge(uid, 'memory')
+    // 有照片就顺手让 AI 写一句「照片里有什么」，照片从此可被搜、可被问（不 await，失败无感）
+    if (unlockAt <= 0) autoDescribePhoto(uid, item.id)
     return item
   },
   'memory/item/update': async (p, uid) => {
@@ -2439,7 +2991,7 @@ const handlers = {
     //     两边都写 title 会拼出 `title = ?, ..., title = ?` 这种重复赋值。
     //   只在正文**真的变了**时才重新生成，避免"只改个日期/换座岛"就换标题。
     if (p.content !== undefined && String(p.content).trim() !== String(item.content || '').trim()) {
-      p.title = await generateTitle(p.content, p.entry_date ?? item.entry_date)
+      p.title = await generateTitle(p.content, p.entry_date ?? item.entry_date, uid)
     }
     // 空间名变更: 自动迁移到同名空间(不存在则创建)
     const extra = { updated_at: now() }
@@ -2493,6 +3045,8 @@ const handlers = {
       p.media.forEach((m, i) =>
         ins.run(p.id, Number(m.type) || 1, m.url, m.thumb || '', Number(m.duration) || 0, m.sort ?? i, now())
       )
+      // 照片换了/删了 → 旧的「照片里有什么」就失效了，清空等重新看
+      db.prepare("UPDATE memory_item SET photo_note = '' WHERE id = ?").run(p.id)
     }
     // 3D 房间摆件：仅当影响「摆什么/摆哪」的字段变化时重算（标题/内容/日期/换空间），
     // 分享开关等无关改动不触发，避免无谓消耗 AI 额度。失败走规则兜底，不阻断主流程。
@@ -2516,6 +3070,7 @@ const handlers = {
     } catch (e) {
       console.warn('[square/project] 更新记忆后同步广场失败(已忽略):', e.message)
     }
+    if (Array.isArray(p.media)) autoDescribePhoto(uid, p.id)
     return itemWithMeta(p.id)
   },
   'memory/item/remove': (p, uid) => {
@@ -2536,11 +3091,37 @@ const handlers = {
   // ---------- 3D 房间（sg3d）接口 ----------
   // 进入某记忆空间的 3D 房间时，sg3d 拉取本空间所有记忆 + 各自的家具摆放方案。
   // 仅返回「当前用户自己」的空间；缺方案的旧记忆会自动按规则补一条。
+  //
+  // ★ 2026-12-08 放开了"只能进自己的房间"：现在支持串门（广场里进别人的房间参观）。
+  //   别人的空间走 getRoomLayout 内部的只读分支 —— 只给公开且已解锁的记忆，
+  //   坐标现算不落库（详见 room.js 的 getVisitLayout 注释）。
+  //   这里不再区分两种情况，是因为 3D 产物固定调 room/layout，
+  //   按身份自动降级才能让它完全不用改。
   'room/layout': (p, uid) => {
     const space = getSpace(p.space_id)
     if (!space) throw err('记忆空间不存在')
-    if (space.user_id !== uid) throw err('只能进入自己的记忆空间')
     return getRoomLayout(p.space_id, uid)
+  },
+  // 串门预检：定位"要进谁的哪一间房"，顺带把岛名/主人名/公开条数带给 2D 覆盖层
+  // （顶部那条「正在参观 TA 的《岛名》」就用这里的数据）。
+  // 不直接用 room/layout 的原因是：它会在空房间上也返回一个空布局 ——
+  // 前端没法区分"房间空着"和"这人根本没公开过东西"，只能先问一句。
+  'room/visit': (p, uid) => {
+    if (!uid) throw err('请先登录后再参观别人的房间')
+    const ownerId = Number(p.user_id) || 0
+    const spaceId = Number(p.space_id) || 0
+    if (!ownerId && !spaceId) throw err('没有指明要参观哪一间房')
+    const space = visitSpaceOf({ userId: ownerId, spaceId })
+    if (!space) throw err('记忆空间不存在')
+    // 先分清"自己的房间"和"没公开过内容"，两种提示不能混
+    if (space.user_id === uid) throw err('这是你自己的房间')
+    if (!space.public_count) throw err('这间房里还没有公开的记忆')
+    return {
+      space_id: space.id,
+      space_name: space.island_name || space.name || '记忆空间',
+      owner: { id: space.user_id, name: space.owner_name || space.owner_username || '这位朋友' },
+      public_count: space.public_count,
+    }
   },
   // 只返回「墙面陈设」的状态：相框该显示哪张 AI 封面 + 电视机要不要亮。
   // 为什么要单独开一个：3D 房间要靠轮询发现"刚生成完的 AI 视频"，
@@ -2548,7 +3129,6 @@ const handlers = {
   'room/gallery': (p, uid) => {
     const space = getSpace(p.space_id)
     if (!space) throw err('记忆空间不存在')
-    if (space.user_id !== uid) throw err('只能查看自己的记忆空间')
     return getRoomLayout(p.space_id, uid).gallery
   },
   // 摆件检索调试/解释接口：给一段文字，返回"最像哪件 3D 物品"。
@@ -2578,6 +3158,188 @@ const handlers = {
     return { props: await replanSpace(uid, p.space_id) }
   },
 
+  // ---------------------------------------------------------------------------
+  // AI 房间点评：拾光看一眼这间房，指出「哪条记忆其实更像另一件摆件」
+  //
+  // 为什么不是"再多给几个摆件模型"：摆件是每条记忆自动挑的，用户从来没机会表达
+  // "我觉得这条不像那个"。这个接口把「AI 读懂了、并且能替你动手」落在最显眼的地方 ——
+  // 它给的是可执行的建议（换哪一条、换成什么、为什么），不是一段空泛的夸奖。
+  //
+  // 安全边界：
+  //   · 只读自己的房间（别人的房间连内容都不该发出去）；
+  //   · 建议里的家具必须在该记忆"可能变成"的白名单内，且必须与现状不同；
+  //   · 编号只认资料里存在的（模型偶尔会编一个不存在的编号）；
+  //   · 隐私开关关掉 / 没密钥 → 不调模型，退回一句统计文案（`degraded:'nokey'`）。
+  // ---------------------------------------------------------------------------
+  'ai/room/advice': async (p, uid, req) => {
+    guard(req, 'ai/room/advice', 6, 60_000, '刚看过一次了，过一会儿再看')
+    if (!uid) throw err('请先登录')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
+    const space = getSpace(p.space_id)
+    if (!space) throw err('记忆空间不存在')
+    if (space.user_id !== uid) throw err('只能点评自己的房间')
+    const rows = db
+      .prepare(
+        `SELECT id, title, content, prop_furniture, photo_note, entry_date, created_at
+           FROM memory_item
+          WHERE space_id = ? AND (unlock_at = 0 OR unlock_at <= ?)
+          ORDER BY created_at DESC LIMIT 8`,
+      )
+      .all(space.id, now())
+    if (!rows.length) return { enough: false, count: 0, picks: [], summary: '这间房还空着，写一条记忆就会有第一件摆件了。' }
+    if (rows.length < 2) {
+      return { enough: false, count: rows.length, picks: [], summary: '房间里只有一件东西，还没什么可调整的 —— 多写几条再来。' }
+    }
+    const nameOf = new Map(PROP_CATALOG.map((x) => [x.furniture, x.name]))
+    // ★ 模型有时不照格式给英文 key，直接写中文名（实测「杯子」而不是 cup）——
+    //   只按英文白名单校验会把整条建议丢掉，于是"点评永远没建议"。
+    //   这里先认英文 key，再按名字/别名反查一次；两样都不是才当无效。
+    const keyOfProp = (v) => {
+      const s = String(v || '').trim()
+      if (!s) return ''
+      if (FURNITURE_WHITELIST.includes(s)) return s
+      const byName = PROP_CATALOG.find((x) => x.name === s)
+      if (byName) return byName.furniture
+      const byAlias = PROP_CATALOG.find((x) => (x.aliases || []).includes(s))
+      return byAlias ? byAlias.furniture : ''
+    }
+    const items = rows.map((r) => ({
+      id: r.id,
+      title: r.title || '未命名',
+      current: String(r.prop_furniture || '').trim(),
+      body: String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      photo: String(r.photo_note || '').trim(),
+    }))
+
+    const fallback = {
+      enough: true,
+      count: items.length,
+      degraded: 'nokey',
+      summary: `这间房现在住着 ${items.length} 件记忆，摆着 ${new Set(items.map((i) => i.current).filter(Boolean)).size} 种摆件。等 AI 看懂了再来给建议。`,
+      picks: [],
+    }
+    // 要把记忆正文发给模型 —— 隐私开关关掉就不做（不是"能不能显示"，是"能不能发出去"）
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) return { ...fallback, degraded: 'privacy' }
+    if (!keyDeepseek()) return fallback
+    if (!takeQuota('roomAdvice', uid, 20)) throw err('今天让拾光看房间的次数用完了，明天再来吧')
+
+    const docs = items
+      .map((it, i) => {
+        const cur = it.current ? `现在是「${nameOf.get(it.current) || it.current}」` : '还没有摆件'
+        return `【${i + 1}】${it.title}（${cur}）\n${it.body || '（无正文）'}${it.photo ? `\n照片：${it.photo}` : ''}`
+      })
+      .join('\n\n')
+    const options = FURNITURE_WHITELIST.filter((f) => nameOf.has(f)).map((f) => `${nameOf.get(f)}(${f})`).join('、')
+
+    let parsed = null
+    try {
+      const res = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyDeepseek()}` },
+        body: JSON.stringify({
+          model: DEEPSEEK_MODEL,
+          temperature: 0.5,
+          max_tokens: 600,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你在帮用户看他的 3D 小房间。房间里每一件摆件都对应一条记忆，摆件是系统按内容自动挑的，可能挑得不准。\n' +
+                `可选摆件只有这些：${options}。\n` +
+                '只依据【资料】判断，不要编造记忆里没有的东西。输出 JSON：{"summary":"","picks":[{"n":1,"furniture":"","reason":""}]}\n' +
+                '· summary：40 字以内，先说这间房给人的整体感觉（比如「桌上挤了三件电子产品，像个小书房」），语气温和、具体，不要夸张。\n' +
+                '· picks：最多 2 条，**只提你很有把握的**。判断标准是这条记忆讲的"东西/场景"在该摆件出现的生活里合不合理：\n' +
+                '  例：写「在厨房煮了一碗面」更像杯子（餐桌上的东西），而不是相机；写「跑了半马」更像书包（出门），而不是台灯。\n' +
+                '· reason：20 字以内，必须点出记忆里的具体东西（比如「写的是煮面，杯子更贴」），\n' +
+                '  禁止写「更贴近」「更合适」「不太搭」这类没有信息量的空话。\n' +
+                '· ★ 拿不准就不提；一条都不提、返回空数组 [] 是完全正常的答案，不要为了凑数硬换。',
+            },
+            { role: 'user', content: `资料（这间房里的记忆，共 ${items.length} 条）：\n\n${docs}` },
+          ],
+        }),
+        signal: AbortSignal.timeout(30_000),
+      })
+      const j = await res.json().catch(() => null)
+      if (!res.ok || !j) throw new Error(`deepseek ${res.status}`)
+      const raw = String(j.choices?.[0]?.message?.content ?? '')
+        .replace(/^\s*```(?:json)?\s*/i, '')
+        .replace(/\s*```\s*$/i, '')
+      const s = raw.indexOf('{')
+      const e = raw.lastIndexOf('}')
+      if (s >= 0 && e > s) parsed = JSON.parse(raw.slice(s, e + 1))
+      if (process.env.ROOM_ADVICE_DEBUG) console.log('[room/advice] 模型原始:', raw.slice(0, 400))
+    } catch (e) {
+      console.warn('[room/advice] 生成失败:', e?.message || e)
+    }
+    if (!parsed) return { ...fallback, degraded: 'ai' }
+
+    const seen = new Set()
+    const picks = []
+    for (const raw of Array.isArray(parsed.picks) ? parsed.picks : []) {
+      const idx = Number(raw?.n) - 1
+      const furniture = keyOfProp(raw?.furniture)
+      if (!Number.isInteger(idx) || idx < 0 || idx >= items.length || seen.has(idx)) continue
+      if (!furniture || !FURNITURE_WHITELIST.includes(furniture)) continue
+      const it = items[idx]
+      if (it.current === furniture) continue
+      // ★ 交叉验证：模型说"更像 X"，但本地字面/标签检索里 X 连前 3 都排不进、
+      //   或者还不如它现在这件 —— 那就是它在硬凑（实测「香菜」被建议换成「杯子」）。
+      //   ⚠ 别加绝对分门槛：这条「煮面 → 杯子」，本地杯子只有 0.03（短文本分数天然低），
+      //     但它是第 2 名、且高于当前的相机 —— 这正是该放过的真建议。
+      const ranked = searchProps(it.body, { title: it.title, limit: 6 })
+      const toRank = ranked.findIndex((x) => x.furniture === furniture)
+      const toScore = toRank >= 0 ? ranked[toRank].score : 0
+      const curScore = ranked.find((x) => x.furniture === it.current)?.score ?? 0
+      if (process.env.ROOM_ADVICE_DEBUG)
+        console.log(
+          '[room/advice] 校验 %s %s→%s rank=%d to=%s cur=%s |',
+          it.title,
+          it.current,
+          furniture,
+          toRank,
+          toScore,
+          curScore,
+          ranked.map((x) => x.name + ':' + x.score).join(','),
+        )
+      if (toRank < 0 || toRank > 2 || toScore <= 0 || toScore <= curScore) continue
+      seen.add(idx)
+      picks.push({
+        item_id: it.id,
+        title: it.title,
+        from: it.current,
+        from_name: it.current ? nameOf.get(it.current) || it.current : '',
+        to: furniture,
+        to_name: nameOf.get(furniture) || furniture,
+        reason: String(raw?.reason || '').trim().slice(0, 60),
+      })
+      if (picks.length >= 2) break
+    }
+    return {
+      enough: true,
+      count: items.length,
+      degraded: '',
+      ai: true,
+      summary: String(parsed.summary || '').trim().slice(0, 80),
+      picks,
+    }
+  },
+
+  // 把一条 AI 建议真的换上去（只改"这条记忆该是哪件摆件"，坐标/承托由 planSpace 重算）
+  'ai/room/apply': (p, uid) => {
+    if (!uid) throw err('请先登录')
+    const item = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(Number(p.item_id) || 0)
+    if (!item) throw err('记忆不存在')
+    mustSpaceOwner(item.space_id, uid)
+    if (Number(item.unlock_at) > now()) throw err('这颗胶囊还没到开启时间，先别动它 ⏳')
+    const furniture = String(p.furniture || '').trim()
+    if (!FURNITURE_WHITELIST.includes(furniture)) throw err('没有这件摆件')
+    db.prepare('UPDATE memory_item SET prop_furniture = ? WHERE id = ?').run(furniture, item.id)
+    // 只重算这一个空间：其它房间的坐标不受影响
+    replanByRule(item.space_id, uid)
+    return { ok: true, item_id: item.id, furniture }
+  },
+
   /**
    * 分享到拾光广场 —— 全站唯一的发布动作。
    * 标记公开 + 生成对应的广场动态(projectMemory)。2026-10-27 起广场删掉了独立的
@@ -2590,6 +3352,8 @@ const handlers = {
     const item = db.prepare('SELECT * FROM memory_item WHERE id = ?').get(p.id)
     if (!item) throw err('记忆不存在')
     mustSpaceOwner(item.space_id, uid)
+    // 胶囊在开启前不能分享：广场是公开的，提前投影就等于提前拆封
+    if (Number(item.unlock_at) > now()) throw err('胶囊还没到开启时间，到那天再分享吧 ⏳')
     const sharedAt = item.is_public === 1 && item.shared_at > 0 ? item.shared_at : now()
     db.prepare('UPDATE memory_item SET is_public = 1, shared_at = ?, updated_at = ? WHERE id = ?').run(
       sharedAt,
@@ -4264,12 +5028,21 @@ app.post('/api', async (req, res) => {
     // 注入 _uid 到 params, 供 admin handler 使用
     params._uid = uid
     const data = await handler(params, uid, req)
+    // 流式接口内部自己写了响应（SSE）：这里不能再 res.json，否则真的流到一半变成一段 JSON
+    if (res.headersSent) return
     return res.json({ code: 0, msg: 'ok', data: data ?? null })
   } catch (e) {
     // 只有业务错误的文案能原样回显; 其余异常一律替换为通用文案,
     // 避免把堆栈/路径/SQL 细节泄漏给客户端, 真实原因只在服务端日志里
     const safe = e?.isBiz ? e.message || '服务器内部错误' : '服务器内部错误'
     if (!e?.isBiz) console.error(`[api:${action}]`, e)
+    // 流式接口已经吐过 SSE 头了：这时只能把连接收掉，不能再写 JSON
+    if (res.headersSent) {
+      try {
+        res.end()
+      } catch {}
+      return
+    }
     return res.json({ code: 500, msg: safe, data: null })
   }
 })

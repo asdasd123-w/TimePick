@@ -48,11 +48,16 @@ function mapRow(r) {
     aiDenied: !!r.ai_denied,
     // AI 生成的视频地址(/uploads/videos/xxx): 每条记忆只有一个, 生成即永久保存
     aiVideo: r.ai_video || '',
+    // AI 看过照片后写下的一句描述（存库, 也参与语义检索 —— 照片因此可以被搜到/问到）
+    photoNote: r.photo_note || '',
     // 视频还在生成中(服务端存着异步任务号)
     videoPending: !!r.ai_video_task,
     is_public: !!r.is_public,
     // 分享到广场的时间(0 = 未分享), 广场共享流按它排序
     shared_at: r.shared_at || 0,
+    // 记忆胶囊的开启时刻(Unix 毫秒, 0 = 普通记忆)。
+    // 未开启的胶囊服务端根本不会下发, 这里的值只用于「已开启」的卡片刻一个 ✦ 标记。
+    unlockAt: r.unlock_at || 0,
     created_at: r.created_at,
   }
 }
@@ -80,6 +85,8 @@ function toPayload(e) {
     title: e.title,
     entry_date: e.date || '',
     content: e.content || '',
+    // 记忆胶囊: 开启时刻(Unix 毫秒)。0/不传 = 普通记忆
+    unlock_at: e.unlockAt || undefined,
     ai_cover: e.aiCover || '',
     ai_denied: e.aiDenied ? 1 : 0,
     is_public: e.is_public ? 1 : 0,
@@ -111,6 +118,27 @@ export const useMemoriesStore = defineStore('memories', () => {
   let repaired = false
   const REPAIR_BATCH = 3
 
+  // ---- 记忆胶囊 ----
+  // 还没到开启时间的那些。服务端只下发 { id, space_id, unlock_at, created_at, mood, island_name, days_left }，
+  // **没有标题和正文** —— 到点拆开才算惊喜。
+  const capsules = ref([])
+  async function loadCapsules() {
+    const auth = useCloudAuthStore()
+    if (!auth.isLogin) {
+      capsules.value = []
+      return []
+    }
+    try {
+      const rows = await cloudApi.listCapsules()
+      capsules.value = rows || []
+    } catch {
+      // 拉不到就当没有胶囊, 不能因此让整个记忆库打不开
+      capsules.value = []
+    }
+    return capsules.value
+  }
+
+
   async function load(force = false) {
     const auth = useCloudAuthStore()
     if (!auth.isLogin) {
@@ -134,6 +162,8 @@ export const useMemoriesStore = defineStore('memories', () => {
       const rows = await cloudApi.listMyItems()
       entries.value = (rows || []).map(mapRow)
       loadedUid = uid
+      // 胶囊单独一条线拉取（服务端不会把它们混进 listMyItems）
+      loadCapsules()
       // 补漏: 上次生成封面时刷新/关闭了页面, 后台任务随内存一起丢失,
       // 这些条目会永久停留在「无封面」状态。这里重新捡起来补齐。
       repairMissingCovers()
@@ -174,12 +204,16 @@ export const useMemoriesStore = defineStore('memories', () => {
     // 调用方已自带封面时不再重复生成(如外部指定封面)
     const row = await cloudApi.createItem(toPayload({ ...entry, aiCover: entry.aiCover || '' }))
     const item = mapRow(row)
-    entries.value.unshift(item)
+    // 胶囊未到开启时间: 不进列表(服务端下次也不会下发), 只刷新胶囊清单 ——
+    // 否则「刚封存的记忆」会立刻出现在列表里，等于没封。
+    const locked = Number(item.unlockAt) > Date.now()
+    if (!locked) entries.value.unshift(item)
+    if (locked) loadCapsules()
     // 记住的可能是新建的岛 —— 让「我的记忆空间」立刻能浮出这座新岛
     loadIslands().catch(() => {})
     // 用户自己上传了照片就不再让 AI 画封面: 详情页直接展示用户图片
     const autoCover = opts.cover !== false
-    if (autoCover && !item.aiCover && !item.photos.length) generateCoverInBackground(item)
+    if (!locked && autoCover && !item.aiCover && !item.photos.length) generateCoverInBackground(item)
     return item
   }
 
@@ -393,6 +427,15 @@ export const useMemoriesStore = defineStore('memories', () => {
     return mapped
   }
 
+  // 提前拆封一颗胶囊: 服务端把 unlock_at 归零, 之后它就是普通记忆(会出现在列表里)
+  async function openCapsule(id) {
+    const row = await cloudApi.openCapsule({ id })
+    const mapped = mapRow(row)
+    capsules.value = capsules.value.filter((c) => Number(c.id) !== Number(id))
+    if (!entries.value.some((e) => Number(e.id) === Number(mapped.id))) entries.value.unshift(mapped)
+    return mapped
+  }
+
   return {
     entries,
     loading,
@@ -404,8 +447,11 @@ export const useMemoriesStore = defineStore('memories', () => {
     lastVideoFinish,
     islands,
     islandsLoading,
+    capsules,
     load,
     loadIslands,
+    loadCapsules,
+    openCapsule,
     updateIsland,
     removeIsland,
     addEntry,

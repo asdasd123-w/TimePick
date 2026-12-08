@@ -4,7 +4,7 @@
        而不是它一直挂在半透明的 loading 遮罩上面乱晃。 -->
   <div class="room3d" :class="{ booting }">
     <!-- 3D 房间由 Cocos 构建的 Web 产物承载（默认同源 /room3d，见 VITE_ROOM3D_URL） -->
-    <iframe v-if="built && !layoutError" ref="frame" class="room3d-frame" :src="src" frameborder="0"></iframe>
+    <iframe v-if="built && !layoutError && spaceId" ref="frame" class="room3d-frame" :src="src" frameborder="0"></iframe>
 
     <!-- ★ 2026-10-29 房间进入失败（对应验证报告 FIX03）：
          以前布局接口报错只在角落闪一句 2.6 秒的提示，随后照样显示一间空屋子 ——
@@ -16,7 +16,9 @@
         <p class="re-title">暂时无法进入房间</p>
         <p class="re-sub">{{ layoutError }}</p>
         <div class="re-acts">
-          <button class="re-btn" type="button" @click="goBack">← 返回记忆空间</button>
+          <button class="re-btn" type="button" @click="goBack">
+            {{ visiting ? '← 离开这间房' : '← 返回记忆空间' }}
+          </button>
           <button class="re-btn primary" type="button" @click="retryLayout">重新加载</button>
         </div>
       </div>
@@ -108,9 +110,34 @@
            连同它的左右箭头、滚动居中定位、picked 高亮样式一起删。
            理由：时间线本身已经把物品小图、名字、日期都显示了，
            两套"看有哪些记忆"的入口叠在底部，只是把 3D 画面往下压。 -->
+    <!-- 房间还很空时的一句引导。
+         新用户建完岛进来常常只有 1 件摆件，地上空一大片，也不知道"再写一条会怎样"。
+         只在这个空间记忆 ≤ 2 条时出现，点过「知道了」本次会话不再打扰（进度不该靠 localStorage
+         永久关闭 —— 房间真的还空着，下次进来提醒一次是有价值的）。 -->
+    <div
+      v-if="built && !booting && !layoutError && sparseRoom"
+      class="room-sparse"
+      @pointerdown.stop
+    >
+      <p class="rs-txt">
+        <b>{{ listItems.length ? `只住进了 ${listItems.length} 件记忆` : '这间房还空着' }}</b>
+        <span>再记一条，房间里就会多一件摆件；点摆件能看那一刻写的话</span>
+      </p>
+      <div class="rs-acts">
+        <button class="rs-go" type="button" @click="goCompose">去写一条</button>
+        <button class="rs-x" type="button" @click="dismissSparse">知道了</button>
+      </div>
+    </div>
+
     <div v-if="built && listItems.length && !booting" class="room-gallery">
+      <!-- 时间线是常驻的，但它压在 3D 画面正下方（手机上一展开就吃掉小半屏）。
+           给一个胶囊开关，收起后只留一行「记忆时间线 · N」，画面让出来。 -->
+      <button class="tl-toggle" type="button" :aria-expanded="tlOpen" @click="tlOpen = !tlOpen">
+        <span class="tl-toggle-txt">记忆时间线 · {{ memNodes.length }}</span>
+        <span class="tl-chev" :class="{ open: tlOpen }" aria-hidden="true">▾</span>
+      </button>
       <MemTimeline
-        v-if="memNodes.length"
+        v-if="memNodes.length && tlOpen"
         class="room-timeline"
         layout="h"
         kind="room"
@@ -153,7 +180,9 @@
             <p class="detail-ai-note">AI 为这条记忆生成的封面与视频</p>
           </div>
           <p v-if="detail.content" class="detail-content">{{ detail.content }}</p>
-          <p v-if="detail.reason" class="detail-reason">
+          <!-- 摆放理由（「房里的水杯：按标题与内容自动摆放」）只给主人看：
+               对访客来说这是房间的生成规则，不是他想知道的事，写着反而像系统提示。 -->
+          <p v-if="detail.reason && !visiting" class="detail-reason">
             🛋 房间里的「{{ furnitureName(detail.furniture) }}」：{{ detail.reason }}
           </p>
         </div>
@@ -222,10 +251,63 @@
       <AiCompanion @close="companion.closeAi" />
     </div>
 
+    <!-- 房间点评卡片：AI 看一眼，给 1~2 条可执行的换摆件建议 -->
+    <div v-if="adviceOpen" class="advice-mask" @click.self="adviceOpen = false" @pointerdown.stop>
+      <div class="advice-card" role="dialog" aria-label="房间点评">
+        <div class="ac-head">
+          <p class="ac-title"><span aria-hidden="true">✨</span> 拾光看你的房间</p>
+          <button class="ac-x" type="button" aria-label="关闭" @click="adviceOpen = false">x</button>
+        </div>
+        <div v-if="adviceLoading" class="ac-loading">
+          <i class="ac-dot" aria-hidden="true"></i>
+          <i class="ac-dot" aria-hidden="true"></i>
+          <i class="ac-dot" aria-hidden="true"></i>
+          <span>绕着房间走一圈…</span>
+        </div>
+        <template v-else-if="adviceErr">
+          <p class="ac-err">{{ adviceErr }}</p>
+          <button class="ac-retry" type="button" @click="openAdvice">再试一次</button>
+        </template>
+        <template v-else-if="advice">
+          <p class="ac-sum">{{ advice.summary }}</p>
+          <div v-if="advice.picks.length" class="ac-picks">
+            <div v-for="pk in advice.picks" :key="pk.item_id" class="ac-pick">
+              <p class="ap-line">
+                <b>{{ pk.title }}</b>
+                <span class="ap-move">{{ pk.from_name || '还没摆件' }} → {{ pk.to_name }}</span>
+              </p>
+              <p class="ap-reason">{{ pk.reason }}</p>
+              <button class="ap-go" type="button" :disabled="applying === pk.item_id" @click="applyAdvice(pk)">
+                {{ applying === pk.item_id ? '正在换…' : '换上它' }}
+              </button>
+            </div>
+          </div>
+          <p v-else class="ac-none">这一间摆得挺合适，暂时没什么想改的。</p>
+          <p class="ac-foot">只换摆件，记忆内容一个字都不会动。</p>
+        </template>
+      </div>
+    </div>
+
+    <!-- 串门横幅：进门第一眼要知道"这不是我家"。
+         位置在房间正上方居中（和顶部信息条同一层，但 info 条在参观时整个收起），
+         只用 pointer-events:none 的胶囊 + 一个真按钮，不挡画面拖动。 -->
+    <div v-if="visiting && built && !booting && !layoutError" class="visit-bar">
+      <span class="vb-txt">
+        <i class="vb-eye" aria-hidden="true">👀</i>
+        正在参观
+        <b class="vb-who">{{ visitInfo?.owner?.name || '这位朋友' }}</b>
+        的「{{ visitInfo?.space_name || '记忆空间' }}」
+        <em class="vb-n">{{ visitInfo?.public_count || 0 }} 条公开记忆</em>
+      </span>
+      <button class="vb-back" type="button" @click="goSquare">回广场</button>
+    </div>
+
     <!-- 顶部信息条：日期 · 时钟 · 问候语 · 相伴天数 · 今日一句。
          这一栏原来是首页的（首页已按需求删除），现在搬到 3D 房间最上方。
-         只用 pointer-events:none 的纯展示胶囊，不挡房间的拖动和拾取。 -->
-    <div v-if="built && !booting" class="room-top" aria-hidden="true">
+         只用 pointer-events:none 的纯展示胶囊，不挡房间的拖动和拾取。
+         ★ 串门时整条收起：日期时钟还合理，但「相伴第 N 天」是我和拾光的账，
+           挂在别人家屋顶上很怪（改由上面的参观横幅说明"这是谁家"）。 -->
+    <div v-if="built && !booting && !visiting" class="room-top" aria-hidden="true">
       <div class="rt-row">
         <span class="rt-chip">{{ dateStr }} · {{ weekName }}</span>
         <span class="rt-chip rt-clock">{{ clock }}</span>
@@ -242,7 +324,20 @@
          再挂一个左上角的返回按钮只是噪音（而且它指向同一个地方）。 -->
     <div v-if="!layoutError" class="left-col">
       <div class="top-actions">
-        <button class="back-btn" type="button" @click="goBack">← 返回记忆空间</button>
+        <button class="back-btn" type="button" @click="goBack">
+          {{ visiting ? '← 离开这间房' : '← 返回记忆空间' }}
+        </button>
+        <!-- 房间点评：AI 看一眼这间房，指出「哪条记忆其实更像另一件摆件」。
+             这是本项目里最直白的一次"AI 替你动手"——建议是可执行的一条动作，不是一段空话。 -->
+        <button
+          v-if="!loading && !visiting && listItems.length > 1"
+          class="advice-btn"
+          type="button"
+          :title="'让拾光看一眼这间房，给点摆件建议'"
+          @click="openAdvice"
+        >
+          <span aria-hidden="true">✨</span> 房间点评
+        </button>
         <!-- 镜头视角快捷定位：小屋 / 室内 / 花园 / 书桌 / 岛体。
              点一下 → 通知 3D 侧（tp:view）把相机平滑推到对应机位，按钮同时高亮。 -->
         <div v-if="!loading" class="view-nav">
@@ -271,7 +366,7 @@
          纯白卡片会像贴纸。★ 不写 backdrop-filter —— 底下是每秒重绘的 WebGL 画布，
          磨砂会把帧率砍一半，玻璃感靠半透明渐变 + 白描边 + 内高光做出来。 -->
     <div
-      v-if="built && !booting && !companion.showAi && !detail"
+      v-if="built && !booting && !companion.showAi && !detail && !visiting"
       class="room-pet"
       role="group"
       aria-label="宠物互动"
@@ -372,13 +467,45 @@ const CLOUD_API_BASE = import.meta.env.VITE_CLOUD_API_BASE || ''
 const ROOM3D_API_BASE =
   import.meta.env.VITE_ROOM3D_API || CLOUD_API_BASE.replace(/\/api\/?$/, '')
 
-const spaceId = computed(() => Number(route.params.spaceId) || 0)
+// 串门模式：/visit/s311（精确进某座岛）或 /visit/u335（进 TA 公开最多的一座）。
+// ★ 串门时 spaceId 不是从地址栏读的 —— 要等 room/visit 返回"到底进哪一间"。
+//   iframe 的 src 和 room/layout 都要等它定下来，否则会先拿 0 去请求，房间直接报错。
+const visitTarget = computed(() => {
+  const t = String(route.params.target || '')
+  const n = Number(t.slice(1)) || 0
+  if (!n) return null
+  return { kind: t[0] === 's' ? 'space' : 'user', id: n }
+})
+const visiting = computed(() => !!visitTarget.value)
+const visitSpaceId = ref(0)
+const visitInfo = ref(null)
+
+const spaceId = computed(() =>
+  visiting.value ? visitSpaceId.value : Number(route.params.spaceId) || 0,
+)
+
+// 参观模式先握手：问一句"这间房能不能进"，同时拿到岛名与主人名给顶部那条横幅。
+// 失败（没公开内容 / 空间没了 / 自己的房间）直接进错误页，不假装是空房间。
+async function resolveVisit() {
+  const t = visitTarget.value
+  if (!t) return
+  try {
+    const data = await call('room/visit', t.kind === 'space' ? { space_id: t.id } : { user_id: t.id })
+    visitInfo.value = data
+    visitSpaceId.value = Number(data.space_id) || 0
+  } catch (e) {
+    layoutError.value = e.message || '这间房暂时进不去'
+  }
+}
 
 const src = computed(() => {
   const params = new URLSearchParams()
   params.set('spaceId', String(spaceId.value))
   if (auth.token) params.set('token', auth.token)
   if (ROOM3D_API_BASE) params.set('apiBase', ROOM3D_API_BASE)
+  // ★ 换过摆件之后要真的重载 iframe：Cocos 那边只在启动时拿一次布局，
+  //   改完 room_prop 光刷新前端数据画面不会动。加个 v= 让 src 变化从而重新加载。
+  if (roomVer.value) params.set('v', String(roomVer.value))
   // ⚠ 必须显式带上 index.html：
   //   静态服务（vite dev / 后端的 SPA 兜底）对 `/room3d/` 这种"目录形式"的请求
   //   会先落到单页应用兜底规则，把「拾光」自己的首页返回给 iframe ——
@@ -481,6 +608,8 @@ const quote = ref(QUOTES[0])
 let quoteTimer = 0
 
 const propMap = ref({}) // itemId -> 该记忆的摆件数据（含 media）
+// 房间版本号：换过摆件后 +1，让 iframe 的 src 变化 → Cocos 重新拉布局
+const roomVer = ref(0)
 // 每个空间的物品上限与场景自带家具数量（都由后端 room/layout 下发）
 const fixedCount = ref(0)
 const detail = ref(null)
@@ -721,6 +850,17 @@ const fixedFurniture = ref([])
 // 当前正在看的这条记忆：时间线用它做高亮，点 3D 家具、点时间线节点都会写这里。
 // 一直保持（只在下一次点别的记忆时切换）—— 关掉浮层后仍能一眼看出"刚看的是哪条"。
 const pickedId = ref(null)
+
+// 底部记忆时间线的展开状态：桌面默认展开，触摸设备默认收起。
+// ★ 手机上这条轴一展开就把 3D 画面压掉近一半，而看房间本身才是主目的。
+const tlOpen = ref(true)
+onMounted(() => {
+  try {
+    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) tlOpen.value = false
+  } catch {
+    /* 老浏览器没有 matchMedia 时保持展开，不影响功能 */
+  }
+})
 function openItem(it) {
   pickedId.value = it.item_id
   detail.value = it
@@ -926,6 +1066,49 @@ function doFind() {
   }, 950)
 }
 
+// ---- 房间点评：AI 看一眼房间，给「哪条记忆其实更像另一件摆件」的可执行建议 ----
+// 后端有两道护栏（见 ai/room/advice）：家具必须在白名单内、且本地字面检索里
+// 目标必须排进前 3 并高于现状 —— 否则宁可一条都不给，也不能让 AI 瞎指挥房间。
+const adviceOpen = ref(false)
+const adviceLoading = ref(false)
+const adviceErr = ref('')
+const advice = ref(null)
+const applying = ref(0)
+
+async function openAdvice() {
+  adviceOpen.value = true
+  adviceLoading.value = true
+  adviceErr.value = ''
+  try {
+    advice.value = await call('ai/room/advice', { space_id: spaceId.value })
+  } catch (e) {
+    adviceErr.value = e.message || '房间没看成，稍后再试'
+  } finally {
+    adviceLoading.value = false
+  }
+}
+
+async function applyAdvice(pk) {
+  if (applying.value) return
+  applying.value = pk.item_id
+  try {
+    await call('ai/room/apply', { item_id: pk.item_id, furniture: pk.to })
+    if (advice.value) advice.value.picks = advice.value.picks.filter((x) => x.item_id !== pk.item_id)
+    tipText.value = `《${pk.title}》换成了「${pk.to_name}」`
+    setTimeout(() => {
+      tipText.value = ''
+    }, 2600)
+    // 先刷新宿主自己的数据（详情/时间线用），再 +1 版本号让 iframe 重新拉布局 ——
+    // Cocos 只在启动时读一次布局，不重载画面是不会动的。
+    await loadLayout()
+    roomVer.value++
+  } catch (e) {
+    adviceErr.value = e.message || '没换成功，稍后再试'
+  } finally {
+    applying.value = 0
+  }
+}
+
 // ---- 装饰动效数据（只剩亮点粒子）----
 // 飘云与飞鸟已按要求移除；它们曾经的实现与踩过的坑记在 sg3d_SETUP.md §3.11，
 // 以后想加回来可以直接从那里抄。
@@ -951,7 +1134,9 @@ function retryLayout() {
 // 进入房间即拉取布局（含每条记忆的媒体），点家具时直接取用，无需再请求
 async function loadLayout() {
   if (!spaceId.value) {
-    layoutError.value = '没有拿到房间编号，可能是链接不完整。'
+    // 串门还没握手成功时不一定真出错（resolveVisit 已经在 onMounted 里先跑完），
+    // 这里只兜住"地址栏进来但 target 解析不出数字"这种畸形链接。
+    if (!visiting.value) layoutError.value = '没有拿到房间编号，可能是链接不完整。'
     return
   }
   try {
@@ -1424,11 +1609,51 @@ function closeDetail() {
   detail.value = null
 }
 
+// ---- 空房间引导（「再记一条就多一件」）----
+// 只在当前空间记忆 ≤ 2 条时出现。关闭状态按空间记在 sessionStorage：
+// 只是"这次别念了"，房间真还空着，下次进来提醒一次仍有价值。
+function sparseMuteKey() {
+  return `tp:sparse-muted:${route.params.spaceId || '0'}`
+}
+const sparseDismissed = ref((() => {
+  try {
+    return sessionStorage.getItem(sparseMuteKey()) === '1'
+  } catch {
+    return false
+  }
+})())
+const sparseRoom = computed(
+  // 串门不催别人写日记 —— 这间房空不空、要不要添东西，都不是访客该管的事
+  () => !visiting.value && !sparseDismissed.value && listItems.value.length <= 2,
+)
+function dismissSparse() {
+  sparseDismissed.value = true
+  try {
+    sessionStorage.setItem(sparseMuteKey(), '1')
+  } catch {}
+}
+function goCompose() {
+  router.push({ name: 'memory', query: { compose: '1' } })
+}
+
 function goBack() {
+  // 串门：从哪来回哪去（广场 → 广场，记忆库 → 记忆库），退到底就回广场。
+  // 不能固定回「记忆空间」—— 参观别人家之后被扔回自己的岛屿列表，很断片。
+  if (visiting.value) {
+    if (window.history.length > 1) router.back()
+    else router.push({ name: 'square' })
+    return
+  }
   // ★ 2026-10-29: 固定回「记忆空间」列表（验证报告 FIX04）。
   //   原来优先 router.back()：从地址栏、分享链接或外部入口直接进房间时，
   //   历史里的上一条是别的页面，「← 返回记忆空间」会把用户带到不相干的地方。
   router.push({ name: 'space' })
+}
+// 参观横幅上的「回广场」：文案写的是广场就必须真去广场。
+// 不能复用 goBack —— 它是 router.back()，从记忆库浏览页进来时会退回记忆库，
+// 按钮写着"回广场"却回了记忆库，是最招人烦的那种"点了没反应（其实是去了别处）"。
+function goSquare() {
+  router.push({ name: 'square' })
 }
 
 onMounted(async () => {
@@ -1441,6 +1666,14 @@ onMounted(async () => {
   quoteTimer = setInterval(() => {
     quote.value = QUOTES[(QUOTES.indexOf(quote.value) + 1) % QUOTES.length]
   }, 8000)
+  // 串门：先把"进哪一间"问清楚，再决定要不要加载 3D 产物。
+  // 顺序不能反 —— 产物一加载就会拿 spaceId 去请求，0 会让 3D 侧直接报错。
+  await resolveVisit()
+  if (layoutError.value) {
+    probing.value = false
+    loading.value = false
+    return
+  }
   await probe()
   if (built.value) {
     loading.value = true
@@ -1466,7 +1699,9 @@ onMounted(async () => {
 // 从 3D 退出来：不管点没点过猫，第 4 步都算过去了 ——
 // 回到 2D 页面后由那只小猫讲"以后点我选请教我"（第 5 步）。
 onUnmounted(() => {
-  if (guide.step === 4) guide.advance(5)
+  // 串门也算进来过一次 3D，不必替访客推进「教你用房间」的教学步骤 ——
+  // 他连自己的房间都还没进去过，提示"以后点我教你怎么用房间"会莫名其妙。
+  if (!visiting.value && guide.step === 4) guide.advance(5)
   window.removeEventListener('message', onMessage)
   window.removeEventListener('keydown', onDinoKey)
   clearInterval(clockTimer)
@@ -1850,6 +2085,39 @@ onUnmounted(() => {
      物品小图 + 名字 + 日期都在时间线上，3D 画面因此能往下多露出 ~200px。
    容器本身不吃事件（pointer-events:none），只有时间线里的节点和箭头吃，
    这样在条子空白处仍然能拖动视角。 */
+/* 时间线的折叠胶囊：收起后 3D 画面整个让出来，只剩这一行小字 */
+.tl-toggle {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border: 1px solid rgba(255, 248, 235, 0.3);
+  border-radius: 999px;
+  background: rgba(43, 35, 29, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #fff6e3;
+  font-size: 12px;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.tl-toggle:hover {
+  background: rgba(43, 35, 29, 0.56);
+  border-color: rgba(255, 248, 235, 0.5);
+}
+
+.tl-chev {
+  font-size: 10px;
+  transition: transform 0.22s ease;
+}
+
+.tl-chev.open {
+  transform: rotate(180deg);
+}
+
 .room-gallery {
   position: absolute;
   left: 0;
@@ -1862,7 +2130,74 @@ onUnmounted(() => {
      贴左会跟居中的 3D 画面完全脱节，看着像"挂在角落的一块东西"；
      居中之后它就是画面正下方的一条轴。 */
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 空房间引导：贴在左下角（这里是画面里唯一长期空着的位置 ——
+   左上返回/视角、右上提示、右侧宠物板、底部时间线都占了）。
+   刻意比时间线更"轻"：半透明暖色玻璃 + 一句正文，不做成大卡片免得盖住房间。 */
+.room-sparse {
+  position: absolute;
+  left: 16px;
+  bottom: 74px;
+  z-index: 7;
+  width: min(300px, 58vw);
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  /* 底下是明亮的水彩天空，半透明卡片会糊成一片、字读不清 —— 这已经是"说明性文字"，
+     不追求玻璃感，透明度只留一点点，保证对比度 */
+  background: linear-gradient(160deg, rgba(255, 252, 247, 0.98), rgba(255, 244, 236, 0.96));
+  box-shadow: 0 10px 26px rgba(60, 45, 35, 0.16);
+  color: #4a4238;
+}
+.rs-txt {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.rs-txt b {
+  font-size: 13.5px;
+  color: #3a332b;
+}
+.rs-txt span {
+  color: #7b6f61;
+}
+.rs-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+.rs-go {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ffb27a, #ff9db1);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rs-go:hover {
+  filter: brightness(1.04);
+}
+.rs-x {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #8a7d6d;
+  font-size: 12px;
+  cursor: pointer;
+}
+.rs-x:hover {
+  background: rgba(120, 100, 80, 0.08);
 }
 
 /* AI 陪伴面板（与 index 布局里的 .ai-fixed 同一套定位；因为 room3d 是顶层路由，
@@ -1961,8 +2296,278 @@ onUnmounted(() => {
   pointer-events: none;
 }
 .top-actions .back-btn,
-.top-actions .view-nav {
+.top-actions .view-nav,
+.top-actions .advice-btn {
   pointer-events: auto;
+}
+
+/* 房间点评按钮：和视角导航同一行，暖色胶囊 —— 它是一次"AI 主动给建议"的动作，
+   不该长得像导航。手机端会自动换行到第二排（.top-actions 本来就 flex-wrap）。 */
+.advice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 163, 116, 0.6);
+  background: linear-gradient(135deg, rgba(255, 250, 242, 0.95), rgba(253, 243, 229, 0.95));
+  color: #8a6a45;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.advice-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(160, 120, 70, 0.2);
+}
+
+/* 点评卡片 */
+.advice-mask {
+  position: fixed;
+  inset: 0;
+  /* 高于房间所有覆盖层（提示/宠物板/时间线都在 40 以下），低于站点级 Toast */
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(30, 24, 18, 0.42);
+}
+.advice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* ★ 必须显式 border-box：本项目没有全局 *{box-sizing}，不写的话
+     width:min(400px,100%) 会把 20px 的左右内边距加在外面 → 手机 390 时宽 394，两边各溢 2px */
+  box-sizing: border-box;
+  width: min(400px, 100%);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: #fffdfb;
+  box-shadow: 0 20px 50px rgba(60, 45, 35, 0.32);
+}
+.ac-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ac-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #5d4a38;
+}
+.ac-x {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #b0a091;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ac-x:hover {
+  background: #f6ede2;
+}
+.ac-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 2px;
+  font-size: 13px;
+  color: #9a8b7c;
+}
+.ac-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #cfb08a;
+  animation: ac-blink 1.2s infinite ease-in-out;
+}
+.ac-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+.ac-dot:nth-child(3) {
+  animation-delay: 0.36s;
+}
+@keyframes ac-blink {
+  0%, 100% { opacity: 0.25; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-2px); }
+}
+.ac-sum {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #6b5847;
+}
+.ac-picks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ac-pick {
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: #fbf5ee;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ap-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.ap-line b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #5d4a38;
+}
+.ap-move {
+  font-size: 12px;
+  color: #b3854d;
+}
+.ap-reason {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #8a7663;
+}
+.ap-go {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 999px;
+  background: #c9a472;
+  color: #fffdf9;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+.ap-go:hover:not(:disabled) {
+  background: #bb9463;
+}
+.ap-go:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ac-none {
+  margin: 0;
+  padding: 6px 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #9a8b7c;
+}
+.ac-foot {
+  margin: 0;
+  font-size: 11.5px;
+  color: #b6a795;
+}
+.ac-err {
+  margin: 0;
+  font-size: 13px;
+  color: #b5654f;
+}
+.ac-retry {
+  align-self: flex-start;
+  padding: 6px 14px;
+  border: 1px solid #e0cdb6;
+  border-radius: 999px;
+  background: #fdf9f3;
+  color: #9c7c58;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+/* ---- 串门横幅（参观别人房间时才有）----
+   占的是 room-top 的位置：顶部居中一条胶囊，说清"这是谁家、有多少公开记忆"，
+   右边一个真按钮回广场。和 room-top 一样 pointer-events:none，
+   只有按钮放行 —— 3D 画面任何地方都要能拖。 */
+.visit-bar {
+  position: absolute;
+  /* ★ 不用 left:50% + translateX(-50%) 居中：绝对定位元素在 left:50% 时
+     可用宽度只剩右半边，横幅里的岛名会被省略号切掉（手机上实测「的「窗…」」）。
+     改成 left/right 撑满 + width:max-content + margin:auto，宽度就按内容来，
+     max-width 才真的能封顶。 */
+  left: 0;
+  right: 0;
+  top: 12px;
+  z-index: 6;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  margin: 0 auto;
+  padding: 5px 6px 5px 14px;
+  border-radius: 999px;
+  background: rgba(255, 252, 249, 0.9);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  color: #7a6455;
+  font-size: 12.5px;
+  line-height: 1.5;
+  pointer-events: none;
+  animation: vb-in 0.6s 0.1s both cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@keyframes vb-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.vb-txt {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vb-eye {
+  font-style: normal;
+  font-size: 13px;
+}
+.vb-who {
+  color: #4a3a2c;
+  font-weight: 700;
+}
+.vb-n {
+  flex: none;
+  margin-left: 2px;
+  color: #a08e7d;
+  font-size: 11.5px;
+  font-style: normal;
+}
+.vb-back {
+  pointer-events: auto;
+  flex: none;
+  padding: 5px 13px;
+  border: 0;
+  border-radius: 999px;
+  background: #e8a87c;
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  transition: filter 0.16s ease;
+}
+.vb-back:hover {
+  filter: brightness(1.06);
 }
 
 /* ---- 顶部信息条（原首页搬来）：居中一排胶囊 + 下面一句今日一句 ---- */
@@ -2638,6 +3243,20 @@ onUnmounted(() => {
   .room-gallery {
     padding: 0 8px calc(10px + env(safe-area-inset-bottom, 0px));
   }
+  /* 手机上时间线收起后只有一颗胶囊，空房提示贴到它上方一点即可；
+     宽度收紧到 62vw，右边留给宠物互动板 */
+  .room-sparse {
+    left: 10px;
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    width: min(260px, 64vw);
+    padding: 10px 12px;
+  }
+  .rs-txt {
+    font-size: 12px;
+  }
+  .rs-txt b {
+    font-size: 13px;
+  }
   .room-tip {
     /* 默认 bottom:24px 会压在时间线上（同 z-index，时间线在后面所以盖住它）。
        手机上时间线约 96px 高，气泡抬到它上沿之外。 */
@@ -2652,6 +3271,22 @@ onUnmounted(() => {
     top: calc(56px + env(safe-area-inset-top, 0px));
     width: auto;
     height: 62%;
+  }
+  /* 串门横幅：手机上一行放不下「主人 + 岛名 + 条数」，先省掉条数（点开时间线就知道有几条），
+     字号和左右留白一起收，避免盖住左上角那颗返回按钮。 */
+  .visit-bar {
+    top: 8px;
+    gap: 6px;
+    max-width: calc(100% - 24px);
+    padding: 4px 5px 4px 11px;
+    font-size: 11.5px;
+  }
+  .vb-n {
+    display: none;
+  }
+  .vb-back {
+    padding: 5px 11px;
+    font-size: 11.5px;
   }
   /* 小猫互动板：手机上贴右边缘。★ 改成单列：
      136px 里两列每格只剩 57px，「找小橘聊天」会折成「找小橘聊/天」，很难看。 */

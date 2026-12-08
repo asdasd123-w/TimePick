@@ -304,6 +304,10 @@ if (!itemCols.includes('ai_video')) {
 if (!itemCols.includes('ai_video_task')) {
   db.exec("ALTER TABLE memory_item ADD COLUMN ai_video_task TEXT NOT NULL DEFAULT ''")
 }
+// 旧库补列 memory_item.unlock_at(记忆胶囊的开启时刻; 0 = 普通记忆, 立即可见)
+if (!itemCols.includes('unlock_at')) {
+  db.exec('ALTER TABLE memory_item ADD COLUMN unlock_at INTEGER NOT NULL DEFAULT 0')
+}
 
 // ★ 2026-10-29: memory_item.prop_furniture —— 这条记忆在 3D 房间里对应哪件摆件。
 //   以前这个是「每次规划时临时算」的（关键词打分），算错了也没地方记。
@@ -312,6 +316,14 @@ if (!itemCols.includes('ai_video_task')) {
 //   空串 = 还没检索过（老数据），走字面规则兜底。
 if (!itemCols.includes('prop_furniture')) {
   db.exec("ALTER TABLE memory_item ADD COLUMN prop_furniture TEXT NOT NULL DEFAULT ''")
+}
+
+// ★ 2026-12-08: memory_item.photo_note —— AI「看过」这条记忆里的照片之后写下的一句描述。
+//   为什么需要它：语义检索只索引「标题 + 正文」，照片里的东西一个字都不在里面 ——
+//   于是「那次在海边拍的照片」搜不到、问拾光也答不了。有了这行描述就能一起进索引。
+//   空串 = 没照片 / 还没看过；一旦写入就不再重算（同一张照片描述是稳定的，别重复花钱）。
+if (!itemCols.includes('photo_note')) {
+  db.exec("ALTER TABLE memory_item ADD COLUMN photo_note TEXT NOT NULL DEFAULT ''")
 }
 
 // 旧库补列 user.password_enc(密码明文的 AES-256-GCM 密文, 仅供管理中心显示真实密码)

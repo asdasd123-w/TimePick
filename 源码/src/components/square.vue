@@ -106,8 +106,11 @@
                 </div>
               </div>
               <div class="post-content-wrapper">
-                <p class="post-text">{{ p.text }}</p>
-                <button type="button" class="p-expand" @click="openPostDetail(p)">详情 →</button>
+                <p v-if="p.title" class="post-title">{{ p.title }}</p>
+                <p v-if="p.body" class="post-text">{{ p.body }}</p>
+                <!-- ★ 原来这里还有一个「详情 →」，和底部的「进入这段记忆 →」是同一件事
+                     （都打开同一条内容），一张卡上出现两个入口，用户会以为是两处不同的地方。
+                     入口统一收到卡片右下角。 -->
               </div>
               <img v-if="p.imgUrl" class="p-photo" :src="p.imgUrl" alt="" loading="lazy" decoding="async" />
               <div v-else-if="p.img" class="p-img" :class="p.img"></div>
@@ -342,6 +345,7 @@
       @follow="onAuthorFollow"
       @dm="onAuthorDm"
       @space="onAuthorSpace"
+      @room="onAuthorRoom"
     />
 
     <!-- 发私信对话框 -->
@@ -398,6 +402,7 @@
       :comments="commentsOf(detailPost)"
       @close="detailPost = null"
       @add-comment="addComment"
+      @visit="visitFromPost"
     />
 
 
@@ -432,6 +437,18 @@
             <div class="pd-divider"></div>
             <audio class="pd-audio" :src="postDetailModal.audioUrl" controls></audio>
           </template>
+        </div>
+        <!-- 串门入口：这条动态来自某座岛（spaceId），就能直接走进那间 3D 房间。
+             放在弹窗底部而不是卡片上 —— 卡片已经挤了「♥ / ⋯ / 详情」三个入口，
+             再挂一个会盖住正文；而"看完这条想看这家"恰好发生在详情里。 -->
+        <div
+          v-if="postDetailModal.spaceId && postDetailModal.authorId !== auth.user?.id"
+          class="pd-foot"
+        >
+          <button type="button" class="pd-visit" @click="visitFromPost">
+            🏠 走进 TA 的房间
+            <span>只读 · 只有公开记忆</span>
+          </button>
         </div>
       </div>
     </div>
@@ -542,6 +559,17 @@ function relTime(ts) {
 const GRADS = ['g-sunset', 'g-book', 'g-flower', 'g-film', 'g-rain']
 
 // 将服务端帖子行映射为模板需要的视图模型
+function splitCardText(raw) {
+  const s = String(raw || '').trim()
+  const nl = s.indexOf('\n')
+  if (nl < 0) return { title: '', body: s }
+  const head = s.slice(0, nl).trim()
+  const rest = s.slice(nl + 1).trim()
+  // 首行太长说明这不是标题而是段正文（老动态），不要加粗放大
+  if (!head || head.length > 24 || !rest) return { title: '', body: s }
+  return { title: head, body: rest }
+}
+
 function mapPost(r) {
   const images = (r.images || '').split(',').filter(Boolean)
   const author = r.author || {}
@@ -557,6 +585,11 @@ function mapPost(r) {
     from: '',
     createdAt: r.created_at,
     text: r.content || '',
+    // ★ 正文是服务端投影的「标题\ntext」。原来整段直接丢进列表，等于
+    //   「大爱天尊 / 我是大爱天尊」——标题在正文里再念一遍，看着像数据错了。
+    //   这里拆成 title + body：首行当标题（限 24 字以内，防止老数据的长句被当标题），
+    //   剩下的当摘要（列表里 3 行截断）。text 保留原文，搜索/详情还在用它。
+    ...splitCardText(r.content),
     tags: (r.tags || '').split(',').filter(Boolean),
     likes: r.likes_count || 0,
     comments: r.comments_count || 0,
@@ -1208,6 +1241,37 @@ function onAuthorSpace(author) {
   openUserSpace({ userId: a?.userId || author.userId, name: author.name, sub: author.bio || '' })
 }
 
+// ---- 串门：参观别人的 3D 房间（只读，只显示公开记忆）----
+// target = 'u<userId>'（只知道人时进 TA 公开最多的一座岛）/ 's<spaceId>'（帖子带岛号，精确进）。
+function visitRoom(target) {
+  if (!target) {
+    tip('无法获取房间编号')
+    return
+  }
+  router.push({ name: 'roomVisit', params: { target } })
+}
+
+// 作者卡片 -> 进 TA 的 3D 房间
+function onAuthorRoom(author) {
+  const a = authorOf.value
+  authorOf.value = null
+  const uid = a?.userId || author?.userId
+  // 自己的房间不该从"参观"入口进（会被服务端拒），直接回自己的房间
+  if (auth.user?.id && Number(uid) === auth.user.id) {
+    router.push({ name: 'space' })
+    return
+  }
+  visitRoom('u' + uid)
+}
+
+// 帖子详情 -> 走进这条记忆所在的那座岛
+function visitFromPost(post) {
+  const p = post || postDetailModal.value
+  detailPost.value = null
+  postDetailModal.value = null
+  visitRoom(p?.spaceId ? 's' + p.spaceId : p?.authorId ? 'u' + p.authorId : '')
+}
+
 async function sendDm() {
   const text = dmText.value.trim()
   if (!text || !dmTo.value) return
@@ -1812,6 +1876,19 @@ button.p-avatar:hover {
   font-weight: 600;
 }
 
+.post-title {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #33302c;
+  overflow-wrap: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .post-text {
   margin: 0;
   font-size: 14.5px;
@@ -1820,7 +1897,7 @@ button.p-avatar:hover {
   white-space: pre-line;
   overflow-wrap: break-word;
   display: -webkit-box;
-  -webkit-line-clamp: 4; /* 最多 4 行, 多余显示省略号 */
+  -webkit-line-clamp: 3; /* 有标题时正文只留 3 行就够，卡片不会被撑得长短不一 */
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1852,6 +1929,20 @@ button.p-avatar:hover {
   flex: 1 1 0;
   min-height: 60px;
   border-radius: 8px;
+  /* 这条记忆没配图时才走这里。纯色块看起来像「图片没加载出来」，
+     补一个居中装饰符号，读起来就是「占位插画」而不是坏图。 */
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.p-img::after {
+  content: '✧';
+  font-size: 24px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.9);
+  text-shadow: 0 1px 5px rgba(70, 55, 45, 0.22);
 }
 
 .p-thumbs {
@@ -1866,23 +1957,33 @@ button.p-avatar:hover {
 }
 
 .g-sunset {
-  background: linear-gradient(160deg, #ffd9a0, #ff9d7c 55%, #8a6aa0);
+  background:
+    radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.62), transparent 58%),
+    linear-gradient(160deg, #ffd9a0, #ff9d7c 55%, #8a6aa0);
 }
 
 .g-book {
-  background: linear-gradient(150deg, #f7e8d4, #d9b896);
+  background:
+    radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.6), transparent 56%),
+    linear-gradient(150deg, #f7e8d4, #d9b896);
 }
 
 .g-flower {
-  background: linear-gradient(150deg, #eaf6e2, #bcd9a8 60%, #f4fbee);
+  background:
+    radial-gradient(circle at 26% 26%, rgba(255, 255, 255, 0.7), transparent 58%),
+    linear-gradient(150deg, #eaf6e2, #bcd9a8 60%, #f4fbee);
 }
 
 .g-film {
-  background: linear-gradient(150deg, #dfe6ee, #9fb2c8);
+  background:
+    radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.55), transparent 56%),
+    linear-gradient(150deg, #dfe6ee, #9fb2c8);
 }
 
 .g-rain {
-  background: linear-gradient(150deg, #dce8f2, #a9c2d8);
+  background:
+    radial-gradient(circle at 28% 22%, rgba(255, 255, 255, 0.55), transparent 56%),
+    linear-gradient(150deg, #dce8f2, #a9c2d8);
 }
 
 /* 标签胶囊 */
@@ -3019,7 +3120,10 @@ button.p-avatar:hover {
 .post-detail-modal {
   width: min(500px, 86%);
   max-height: 80%;
-  overflow-y: auto;
+  /* 滚动的活儿交给 .post-detail-scroll，这样底部「走进 TA 的房间」能常驻
+     —— 原来整窗滚，按钮在长文末尾，用户根本滚不到。 */
+  padding-bottom: 0;
+  overflow: hidden;
 }
 
 .post-detail-content {
@@ -3043,6 +3147,10 @@ button.p-avatar:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* 唯一可滚动的区域：正文再长也不会把底部按钮顶走 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .pd-divider {
@@ -3065,6 +3173,41 @@ button.p-avatar:hover {
   display: block;
   width: 100%;
   border-radius: 10px;
+}
+
+/* 详情底部的串门入口：整行按钮，主文案 + 灰色小字说明「只读」。
+   margin 抵消 .sq-dialog 的左右内边距，让底栏贴到卡片边缘；
+   padding-bottom 补上 .post-detail-modal 被抹掉的底内边距。 */
+.pd-foot {
+  flex: none;
+  margin: 0 -20px;
+  padding: 10px 20px 16px;
+  border-top: 1px solid #f1e7dc;
+  background: #fffdfa;
+}
+.pd-visit {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f3b48d, #e8926a);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pd-visit span {
+  font-size: 11.5px;
+  font-weight: 400;
+  opacity: 0.86;
+}
+.pd-visit:hover {
+  filter: brightness(1.04);
 }
 
 /* 发私信对话框 */
@@ -3559,8 +3702,11 @@ button.p-avatar:hover {
     contain-intrinsic-size: auto 160px;
   }
 
-  /* ★ 一行三条（2026-11-11 用户要求）：390 宽减去内容区 12×2 与两条 6px 间隙，
-     每张约 116px。卡片里所有元素都按这个宽度重定了尺寸，改列数要连下面一起看。 */
+  /* 平板竖屏/大屏手机：一行三条（2026-11-11 用户要求）。
+     ★ 2026-12-08 修正：这里原来按「内容区 366px − 间隙 = 每张 116px」算的，
+       但左侧 .index-side 是常驻 56px，真机 390 宽的内容区只有 ~310px，
+       三列实测每张只剩 99px（正文被压成一行两三个字）。所以真正的手机
+       （≤480）另起一条改成两列，见文件末尾那个断点。 */
   .sq-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
@@ -3766,6 +3912,96 @@ button.p-avatar:hover {
   .sq-end p,
   .sq-end span {
     font-size: 13.5px;
+  }
+}
+
+/* ★ 窄屏（≤480，真机手机）——2026-12-08 按实测重配一档：
+   1) 列数从三列改成两列（用户拍板）。上一版一行三条是按"内容区 366px"算的
+      每张 116px，但左侧 .index-side 常驻 56px，390 宽真机每张只有 99px：
+      标题被省略号截、正文一行两三个字，基本读不了。两列后每张约 149px，
+      和记忆库现有两列同一个节奏。
+   2) 字号不能沿用 99px 那套 10px 的极端压法，按 149px 重新配；
+   3) 热区：「♥ 5」「⋯」「→」「头像」视觉仍然只有 11~22px，点不准，
+      用透明 ::before 撑到 32~40px（::after 已被箭头/开关占用）。 */
+@media (max-width: 480px) {
+  .sq-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .post {
+    position: relative;
+    gap: 5px;
+    padding: 8px;
+    border-radius: 12px;
+  }
+  button.p-avatar,
+  .p-more,
+  .p-like,
+  .p-enter,
+  .p-tag {
+    position: relative;
+  }
+  button.p-avatar::before,
+  .p-more::before,
+  .p-like::before,
+  .p-enter::before {
+    content: '';
+    position: absolute;
+    inset: -9px;
+  }
+  .p-tag::before {
+    content: '';
+    position: absolute;
+    inset: -6px 0;
+  }
+  /* ★ 头像的 ::before 原来被自己的 overflow:hidden 裁掉了（实测热区只有 25×25，
+     也就是"缩小到 26px 的圈，手指点边缘就点不中"）。这里放开裁剪，
+     圆角交给下面的 img border-radius 自己保证，视觉一点不变。 */
+  button.p-avatar {
+    overflow: visible;
+  }
+  /* 两列卡 149px：头像比三列时大一档，昵称/时间才不至于贴在一起 */
+  .p-avatar {
+    width: 26px;
+    height: 26px;
+    font-size: 11.5px;
+  }
+  .p-avatar img {
+    border-radius: 50%;
+  }
+  .p-like {
+    font-size: 11.5px;
+    min-height: 16px;
+  }
+  .p-comment {
+    font-size: 11.5px;
+  }
+  .post-text {
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .post-meta b {
+    font-size: 12px;
+  }
+  .post-meta span {
+    font-size: 9.5px;
+  }
+  /* 149px 里放得下的零碎：⋯ 菜单、标签、图片占位都比三列时放宽一点 */
+  .p-more {
+    width: 26px;
+    height: 26px;
+    font-size: 15px;
+  }
+  .p-tag {
+    padding: 1px 6px;
+    font-size: 10px;
+  }
+  .p-photo,
+  .p-img {
+    min-height: 68px;
+  }
+  .p-enter::after {
+    font-size: 14px;
   }
 }
 </style>

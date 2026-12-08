@@ -70,7 +70,9 @@ export async function warmupRoom3d() {
   return new Promise((resolve) => {
     whenIdle(async () => {
       try {
-        const r = await fetch('/api', {
+        // 和 src/api/cloud.js 用同一个 base：dev 下必须是 http://localhost:8787/api，
+        // 直接写死 '/api' 会打到 vite 自己身上（它只代理 /uploads），控制台白报一条 404。
+        const r = await fetch(import.meta.env.VITE_CLOUD_API_BASE || 'http://localhost:8787/api', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'room3d/warmup-list', params: {} }),

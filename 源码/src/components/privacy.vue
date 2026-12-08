@@ -207,7 +207,7 @@ const vis = ref('self')
 
 // 卡2: AI 权限开关
 const aiPerms = ref([
-  { title: '允许 AI 读取我的记忆', desc: '用于回答问题、生成总结、提供陪伴式对话', on: true },
+  { title: '允许 AI 读取我的记忆', desc: '用于「问拾光」回答问题、生成总结、陪伴式对话；关掉后新记忆的标题只取正文开头，不再发给模型', on: true },
   { title: '允许 AI 跨切片寻找记忆关联', desc: '帮助你发现不同阶段记忆之间的联系', on: true },
   { title: '允许 AI 生成阶段性总结', desc: '如学期/年度回顾、情绪变化、兴趣趋势等', on: true },
   { title: '不使用我的记忆进行模型训练', desc: '你的记忆内容不会用于任何模型训练', on: true },
@@ -770,6 +770,15 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   border-radius: 50%;
   background: #fff;
   transition: left 0.2s ease;
+}
+
+/* 开关本体只有 38×20，手机上很难点中；用一层透明热区把可点范围撑到约 54×42。
+   ::after 已经被"旋钮"占用了，所以用 ::before（视觉完全不变）。 */
+.sw::before {
+  content: '';
+  position: absolute;
+  inset: -11px -8px;
+  border-radius: 999px;
 }
 
 .sw.on {
