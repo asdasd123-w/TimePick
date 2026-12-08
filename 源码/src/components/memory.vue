@@ -4908,7 +4908,9 @@ async function doRemove() {
 .sky-meteor {
   opacity: 0;
   animation-name: skyShoot;
-  animation-timing-function: cubic-bezier(0.32, 0, 0.7, 0.24);
+  /* ★ 必须 linear：分段关键帧各自套缓动时，会在 11% 那一帧"前段刚加速完、
+     后段又从零速起步"，看起来就是划过一半卡一下。真流星本来就是匀速。 */
+  animation-timing-function: linear;
   animation-iteration-count: infinite;
 }
 .sky-meteor line {
@@ -4920,19 +4922,25 @@ async function doRemove() {
   fill: #fffdf2;
 }
 @keyframes skyShoot {
+  /* 0~4% 待机（完全透明，别在原地闪），4%~13% 匀速走完全程，之后停在终点等下一轮 */
   0%,
-  3% {
+  4% {
     opacity: 0;
     transform: translate(0, 0);
   }
-  4.5% {
-    opacity: 0.8;
+  4.6% {
+    opacity: 0.85;
+    transform: translate(calc(var(--fx) * 0.07), calc(var(--fy) * 0.07));
   }
-  11% {
+  7% {
+    opacity: 0.82;
+    transform: translate(calc(var(--fx) * 0.33), calc(var(--fy) * 0.33));
+  }
+  10% {
     opacity: 0.6;
-    transform: translate(calc(var(--fx) * 0.6), calc(var(--fy) * 0.6));
+    transform: translate(calc(var(--fx) * 0.67), calc(var(--fy) * 0.67));
   }
-  14%,
+  13%,
   100% {
     opacity: 0;
     transform: translate(var(--fx), var(--fy));
