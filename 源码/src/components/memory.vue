@@ -818,15 +818,34 @@
                   <stop offset="60%" stop-color="#e8b7c8" stop-opacity="0.05" />
                   <stop offset="100%" stop-color="#8f7ad0" stop-opacity="0" />
                 </radialGradient>
-                <!-- 流星拖尾：尾巴透明，头是亮的 -->
+                <!-- 流星拖尾：尾巴全透明，头才是亮的（主线亮度压着，别比星点扎眼） -->
                 <linearGradient id="skyMet" x1="0" y1="0" x2="1" y2="0">
                   <stop offset="0%" stop-color="#fff8e2" stop-opacity="0" />
-                  <stop offset="72%" stop-color="#ffe4a3" stop-opacity="0.8" />
+                  <stop offset="70%" stop-color="#ffe4a3" stop-opacity="0.62" />
                   <stop offset="100%" stop-color="#fffdf4" stop-opacity="1" />
                 </linearGradient>
               </defs>
 
               <ellipse cx="50" cy="38" rx="48" ry="27" fill="url(#skyMist)" class="sky-mist" aria-hidden="true" />
+
+              <!-- 流星：压在整张图最底下（连暗星都在它上面），是背景氛围，
+                   绝不能盖在记忆星点前面抢注意力 -->
+              <g class="sky-meteors" aria-hidden="true">
+                <g
+                  v-for="(m, i) in skyMeteors"
+                  :key="'met' + i"
+                  class="sky-meteor"
+                  :style="{
+                    animationDuration: `${m.dur}s`,
+                    animationDelay: `${m.delay}s`,
+                    '--fx': `${m.fx}px`,
+                    '--fy': `${m.fy}px`,
+                    '--w': m.w,
+                  }"
+                >
+                  <line :x1="m.x" :y1="m.y" :x2="m.x + m.ux * m.len" :y2="m.y + m.uy * m.len" />
+                </g>
+              </g>
 
               <!-- 背景暗星：只是底噪，不参与点击 → 用户不会把装饰当成自己的记忆 -->
               <g class="sky-dust" aria-hidden="true">
@@ -861,23 +880,6 @@
               <polyline :points="skyCell.rail" class="sky-rail" :class="{ dim: !skyCell.stars.length }" />
               <g class="sky-anchors" aria-hidden="true">
                 <circle v-for="(a, i) in skyCell.anchors" :key="'an' + i" :cx="a[0]" :cy="a[1]" r="0.44" />
-              </g>
-
-              <!-- 流星：偶尔划过，压在最下层，不抢星点 -->
-              <g class="sky-meteors" aria-hidden="true">
-                <g
-                  v-for="(m, i) in skyMeteors"
-                  :key="'met' + i"
-                  class="sky-meteor"
-                  :style="{
-                    animationDuration: `${m.dur}s`,
-                    animationDelay: `${m.delay}s`,
-                    '--fx': `${m.fx}px`,
-                    '--fy': `${m.fy}px`,
-                  }"
-                >
-                  <line :x1="m.x" :y1="m.y" :x2="m.x + m.len * 0.34" :y2="m.y + m.len * 0.16" />
-                </g>
               </g>
 
               <g
@@ -1797,12 +1799,30 @@ const skyParticles = Array.from({ length: 9 }, (_, i) => ({
   dy: -(3.5 + skyRand(i + 33, 79) * 5).toFixed(1),
 }))
 
-// 流星：一页里偶尔划过一两颗。周期错开，看起来是"随机"，不是定时器在打卡。
-const skyMeteors = [
-  { x: 6, y: 13, len: 9, fx: 30, fy: 23, dur: 11, delay: 1.5 },
-  { x: 60, y: 5, len: 7, fx: 24, fy: 20, dur: 15, delay: 6.5 },
-  { x: 26, y: 8, len: 6, fx: 20, fy: 17, dur: 19, delay: 12 },
-]
+// 流星：这一页里始终有几颗在划 —— 8 颗、周期 14~24s 错开，平均两三秒一颗
+//   （原来 3 颗、周期 11/15/19s，相位还容易撞到一起，看着就是"半天没动静"）。
+//   用负延迟：一打开就已经各在各的相位，不用等第一颗。
+//   每颗的角度/长度/线宽/亮度都不一样，才有远近感，不像同一颗复制了 8 遍。
+const skyMeteors = Array.from({ length: 8 }, (_, i) => {
+  const ang = 20 + skyRand(i + 41, 83) * 18 // 20~38 度，统一往右下斜插
+  const dist = 24 + skyRand(i + 43, 87) * 26 // 划过 24~50 个用户单位
+  const rad = (ang * Math.PI) / 180
+  const ux = Math.cos(rad)
+  const uy = Math.sin(rad)
+  return {
+    // 起点留在画布内偏左上，飞出去的部分靠 overflow:visible 收尾
+    x: +(1 + skyRand(i + 47, 89) * 76).toFixed(1),
+    y: +(2 + skyRand(i + 53, 97) * 44).toFixed(1),
+    ux: +ux.toFixed(3),
+    uy: +uy.toFixed(3),
+    fx: +(ux * dist).toFixed(1),
+    fy: +(uy * dist).toFixed(1),
+    len: +(5 + skyRand(i + 59, 101) * 10).toFixed(1), // 拖尾长短差一倍，远处那颗就短
+    w: +(0.24 + skyRand(i + 61, 103) * 0.24).toFixed(2), // 线宽差 = 远近/明暗
+    dur: +(14 + skyRand(i + 67, 107) * 10).toFixed(1),
+    delay: +(-skyRand(i + 71, 109) * 24).toFixed(1),
+  }
+})
 const skyYears = computed(() => {
   const ys = new Set()
   for (const e of store.entries) ys.add(yearOf(e.created_at))
@@ -4876,32 +4896,33 @@ async function doRemove() {
   fill: #ffdca0;
   opacity: 0.15;
 }
-/* 流星：拖尾透明、头亮，斜着划过；周期各自错开，看起来才是随机的 */
+/* 流星：拖尾透明、头亮，斜着划过；周期各自错开，看起来才是随机的。
+   压在最底层 + 峰值只有 0.55 —— 它是背景，不能比记忆星点还抢眼。 */
 .sky-meteor {
   opacity: 0;
   animation-name: skyShoot;
-  animation-timing-function: cubic-bezier(0.4, 0, 0.72, 0.2);
+  animation-timing-function: cubic-bezier(0.32, 0, 0.7, 0.24);
   animation-iteration-count: infinite;
 }
 .sky-meteor line {
   stroke: url(#skyMet);
-  stroke-width: 0.34;
+  stroke-width: var(--w, 0.3);
   stroke-linecap: round;
 }
 @keyframes skyShoot {
   0%,
-  2% {
+  3% {
     opacity: 0;
     transform: translate(0, 0);
   }
-  4% {
-    opacity: 0.9;
+  4.5% {
+    opacity: 0.8;
   }
   11% {
-    opacity: 0.9;
-    transform: translate(calc(var(--fx) * 0.62), calc(var(--fy) * 0.62));
+    opacity: 0.6;
+    transform: translate(calc(var(--fx) * 0.6), calc(var(--fy) * 0.6));
   }
-  16%,
+  14%,
   100% {
     opacity: 0;
     transform: translate(var(--fx), var(--fy));
@@ -4990,7 +5011,7 @@ html[data-motion='low'] .sky-svg .sky-particles circle {
   animation-iteration-count: infinite !important;
 }
 html[data-motion='low'] .sky-svg .sky-meteor {
-  animation-duration: 30s !important;
+  animation-duration: 22s !important;
   animation-iteration-count: infinite !important;
 }
 /* 系统开了"减少动态效果"就全部停下来（无障碍，也省电）。
