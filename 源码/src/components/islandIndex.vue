@@ -394,9 +394,12 @@ const placed = computed(() =>
         scale: Math.max(0.45, 1 - d * 0.14),
         // 越远越小: 用 scale 而不是 width, 动画走合成层
         z: 100 - Math.round(d * 2),
-        t: 4.5 + (i % 5) * 0.6,
-        d: -(i % 7) * 0.5,
-        a: 10 + (i % 4) * 3,
+        // 漂浮节奏：2026-12-08 用户反馈「动态性不强」，原来 4.5s 只飘 10~19px 太温吞。
+        // 现在周期缩到 3.9~5.7s、幅度 16~28px，并给每座岛不同相位（--float-d），
+        // 让相邻两座岛的呼吸错开，看起来是一整片在浮动而不是齐步走。
+        t: 3.9 + (i % 5) * 0.45,
+        d: -(i % 7) * 0.42,
+        a: 16 + (i % 4) * 4,
       },
     }
   })
@@ -895,10 +898,17 @@ const CAT_THOUGHTS = [
 @keyframes isle-float {
   0%,
   100% {
-    transform: translateY(0);
+    transform: translateY(0) rotate(0deg);
+  }
+  35% {
+    /* 上升时带 0.55deg 的轻微摆角：纯上下平移看着像电梯，带一点侧倾才像浮在空中 */
+    transform: translateY(calc(var(--float-a, 12px) * -0.62)) rotate(calc(var(--float-r, 0.55deg) * 0.7));
   }
   50% {
-    transform: translateY(calc(var(--float-a, 12px) * -1));
+    transform: translateY(calc(var(--float-a, 12px) * -1)) rotate(var(--float-r, 0.55deg));
+  }
+  72% {
+    transform: translateY(calc(var(--float-a, 12px) * -0.34)) rotate(calc(var(--float-r, 0.55deg) * 0.5));
   }
 }
 

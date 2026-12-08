@@ -239,7 +239,12 @@
                 </button>
               </div>
             </div>
-            <article v-for="(e, i) in filtered" :key="e.id" class="entry-card">
+            <article
+              v-for="(e, i) in filtered"
+              :key="e.id"
+              class="entry-card"
+              :style="{ '--i': Math.min(i, 12) }"
+            >
               <!-- ★ 2026-11-11：新用户不知道右上角那个「↗」是干什么的。
                    在第一张卡片顶上直接写一行说明，点它本身就能分享（比看小图标容易）。
                    账号里已经有一条公开记忆、或者用户点过 ×，这行就不再出现。 -->
@@ -5075,6 +5080,26 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   border-radius: 12px;
   background: #fffdfb;
   box-shadow: 0 6px 16px rgba(92, 79, 69, 0.1);
+  /* 入场：按序号错峰升起（--i 由模板下发，封顶 12 档，否则 50 条会排到 2 秒多）。
+     ★ fill-mode 用 backwards 而不是 both：both 会把末帧的 transform:none 一直保持，
+       直接把下面 :hover 的 translateY 压掉，悬停就没反应了。 */
+  animation: entry-rise 0.46s cubic-bezier(0.22, 0.9, 0.28, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 42ms);
+  transition:
+    transform 0.26s cubic-bezier(0.2, 0.8, 0.3, 1),
+    box-shadow 0.26s ease;
+}
+@keyframes entry-rise {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.97);
+  }
+}
+.entry-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 26px rgba(92, 79, 69, 0.16);
+  /* 抬起来时压住邻卡，别被后排盖住 */
+  z-index: 2;
 }
  
 .entry-photo {
@@ -5092,6 +5117,22 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  /* 常驻微动：照片以 16s 周期缓慢推拉（合成层 transform，不重绘）。
+     不悬停时整排卡片都在轻轻呼吸，是页面"活着"的主要来源；
+     悬停时暂停在当前帧，方便看清细节（也避免和卡片抬升抢注意力）。
+     周期别超过 20s：再慢就变成"看不出在动"，用户会以为页面是死的。 */
+  animation: photo-drift 16s ease-in-out infinite alternate;
+}
+@keyframes photo-drift {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.09);
+  }
+}
+.entry-card:hover .entry-photo img {
+  animation-play-state: paused;
 }
 
 /* 没有照片时的占位块 */
@@ -7192,6 +7233,10 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   .entry-photo {
     height: 62px;
     border-radius: 7px;
+  }
+  /* 手机上整排卡片同时缓慢推拉，小屏看着晕、也白耗电，直接停掉 */
+  .entry-photo img {
+    animation: none;
   }
 
   .entry-no-photo {
