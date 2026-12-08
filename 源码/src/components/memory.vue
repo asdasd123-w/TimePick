@@ -770,15 +770,51 @@
         </div>
 
         <div class="sky-body">
-          <div v-for="cell in skyMonths" :key="cell.m" class="sky-cell" :class="{ empty: !cell.stars.length }">
-            <div class="sky-cell-head">
-              <span class="sky-m">{{ cell.m }} 月</span>
-              <span class="sky-n">{{ cell.stars.length ? `${cell.stars.length} 颗` : '—' }}</span>
+          <!-- 月份条：12 个月各一页，有星的月份点更亮 -->
+          <div class="sky-months" role="tablist" aria-label="月份">
+            <button
+              v-for="c in skyMonths"
+              :key="c.m"
+              class="sky-mbtn"
+              :class="{ on: c.m === skyMonth, has: !!c.stars.length }"
+              type="button"
+              role="tab"
+              :aria-selected="c.m === skyMonth"
+              :title="`${c.m} 月 · ${c.name} · ${c.stars.length} 颗星`"
+              @click="skyGo(c.m)"
+            >
+              {{ c.m }}
+            </button>
+          </div>
+
+          <div class="sky-stage">
+            <div class="sky-zodiac">
+              <span class="sky-glyph" aria-hidden="true">{{ skyCell.sym }}</span>
+              <span class="sky-zname">{{ skyCell.m }} 月 · {{ skyCell.name }}</span>
+              <span class="sky-zcount">{{ skyCell.stars.length }} 颗星</span>
             </div>
-            <svg class="sky-svg" viewBox="0 0 100 66" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-              <polyline v-if="cell.line" :points="cell.line" class="sky-line" />
+
+            <svg
+              class="sky-svg"
+              viewBox="0 0 100 62"
+              preserveAspectRatio="xMidYMid meet"
+              :aria-label="`${skyCell.m} 月 ${skyCell.name}，${skyCell.stars.length} 颗星`"
+            >
+              <!-- 背景暗星：只是底噪，不参与点击 → 用户不会把装饰当成自己的记忆 -->
+              <g class="sky-dust" aria-hidden="true">
+                <circle
+                  v-for="(d, i) in skyDust"
+                  :key="'dust' + i"
+                  :cx="d.x"
+                  :cy="d.y"
+                  :r="d.r"
+                  :style="{ opacity: d.o }"
+                />
+              </g>
+              <!-- 星座骨架：形状固定，星星沿它铺开，所以"条数多"看起来就是"更密" -->
+              <polyline :points="skyCell.rail" class="sky-rail" :class="{ dim: !skyCell.stars.length }" />
               <g
-                v-for="s in cell.stars"
+                v-for="s in skyCell.stars"
                 :key="s.id"
                 class="sky-star"
                 @mouseenter="skyHover = s"
@@ -791,6 +827,11 @@
                 <circle :cx="s.x" :cy="s.y" :r="s.r + 8" class="sky-hit" />
               </g>
             </svg>
+
+            <p v-if="!skyCell.stars.length" class="sky-void">这个月还没有星星，写一条就亮一颗</p>
+
+            <button class="sky-nav prev" type="button" aria-label="上个月" @click="skyStep(-1)">‹</button>
+            <button class="sky-nav next" type="button" aria-label="下个月" @click="skyStep(1)">›</button>
           </div>
         </div>
 
@@ -1570,15 +1611,65 @@ function scheduleCapsuleUnlock() {
 watch(() => capsules.value.length, () => scheduleCapsuleUnlock())
 
 // ---------------- 记忆星座 ----------------
-// 不做后端：数据就是已经加载好的列表，按「创建年份 × 月份」铺成 12 个小星空。
-// 每个月里的星按时间顺序连线，星的亮度/大小跟正文长短走（写得多的那颗更亮）。
+// 不做后端：数据就是已经加载好的列表。一个月一页，12 个月各对应一个守护星座。
+// ★ 形状是固定的（星座轮廓），星数是活的（这个月写了多少条就有多少颗）：
+//   条数少时星落在这个星座最亮的几颗锚点上，条数一多就沿连线加密 —— 越写越稠密；
+//   删掉一条，那颗星当场消失，剩下的重新匀开。所以"数据量"是看得见的。
 const showSky = ref(false)
 const skyHover = ref(null)
 const skyYear = ref(0)
+const skyMonth = ref(1)
+
+// 12 个月的守护星座。坐标是 0~100 × 0~66 的归一化锚点，按真实星图的手工轮廓摆的。
+const ZODIAC = [
+  { m: 1, name: '摩羯座', sym: '♑', pts: [[16, 42], [30, 26], [46, 18], [60, 22], [72, 32], [66, 46], [52, 52], [36, 48]] },
+  { m: 2, name: '水瓶座', sym: '♒', pts: [[12, 38], [24, 30], [36, 40], [48, 28], [60, 38], [72, 26], [88, 32]] },
+  { m: 3, name: '双鱼座', sym: '♓', pts: [[14, 20], [26, 28], [38, 38], [50, 44], [62, 38], [74, 28], [86, 20]] },
+  { m: 4, name: '白羊座', sym: '♈', pts: [[18, 48], [32, 30], [50, 24], [68, 30], [82, 48]] },
+  { m: 5, name: '金牛座', sym: '♉', pts: [[16, 18], [34, 30], [50, 38], [66, 30], [84, 18]] },
+  { m: 6, name: '双子座', sym: '♊', pts: [[28, 54], [32, 32], [34, 10], [66, 10], [68, 32], [72, 54]] },
+  { m: 7, name: '巨蟹座', sym: '♋', pts: [[34, 50], [50, 36], [50, 18], [66, 50]] },
+  { m: 8, name: '狮子座', sym: '♌', pts: [[22, 12], [36, 18], [48, 26], [56, 38], [48, 50], [34, 52], [24, 42]] },
+  { m: 9, name: '处女座', sym: '♍', pts: [[26, 14], [32, 32], [42, 46], [50, 56], [56, 42], [66, 30], [74, 18]] },
+  { m: 10, name: '天秤座', sym: '♎', pts: [[26, 44], [32, 28], [50, 16], [68, 28], [74, 44]] },
+  { m: 11, name: '天蝎座', sym: '♏', pts: [[16, 18], [28, 28], [40, 36], [52, 38], [64, 32], [72, 40], [76, 54]] },
+  { m: 12, name: '射手座', sym: '♐', pts: [[22, 46], [34, 34], [48, 30], [60, 36], [56, 50], [40, 52], [34, 34], [78, 22]] },
+]
 
 function yearOf(ts) {
   return new Date(Number(ts) || Date.now()).getFullYear()
 }
+
+// 每个星座按自己的外接矩形缩放到 8~92 × 6~56：
+// 天秤很扁、双子很方，不归一化的话前者缩在中间一小坨，后者顶天立地，
+// 翻页时大小忽大忽小。取景之后每一页都撑满画布，看起来才是一套的。
+function fitZodiac(pts) {
+  const xs = pts.map((p) => p[0])
+  const ys = pts.map((p) => p[1])
+  const minX = Math.min(...xs)
+  const maxX = Math.max(...xs)
+  const minY = Math.min(...ys)
+  const maxY = Math.max(...ys)
+  const w = maxX - minX || 1
+  const h = maxY - minY || 1
+  const s = Math.min(84 / w, 50 / h)
+  const ox = 8 + (84 - w * s) / 2
+  const oy = 6 + (50 - h * s) / 2
+  return pts.map((p) => [
+    +(ox + (p[0] - minX) * s).toFixed(2),
+    +(oy + (p[1] - minY) * s).toFixed(2),
+  ])
+}
+const ZODIAC_FIT = ZODIAC.map((z) => ({ ...z, pts: fitZodiac(z.pts) }))
+
+// 背景星尘：纯装饰、不参与点击、也不跟数据走 —— 真实夜空本来就有暗星。
+// 固定随机，每次打开位置一样；做得很暗，一眼能分清"这是底噪，不是我的记忆"。
+const skyDust = Array.from({ length: 56 }, (_, i) => ({
+  x: +(5 + skyRand(i + 3, 31) * 90).toFixed(1),
+  y: +(4 + skyRand(i + 5, 37) * 54).toFixed(1),
+  r: +(0.1 + skyRand(i + 7, 41) * 0.2).toFixed(2),
+  o: +(0.1 + skyRand(i + 11, 43) * 0.26).toFixed(2),
+}))
 const skyYears = computed(() => {
   const ys = new Set()
   for (const e of store.entries) ys.add(yearOf(e.created_at))
@@ -1589,39 +1680,114 @@ function skyRand(seed, salt) {
   const x = Math.sin(((Number(seed) || 1) % 9973) * 12.9898 + salt * 78.233) * 43758.5453
   return x - Math.floor(x)
 }
+
+// 把 count 颗星铺在星座骨架上。真实星座不是一根均匀的珠链，而是
+//   「几颗亮星站在锚点上 + 周围散着一团小星」—— 所以先占锚点，多出来的
+//   六成聚到某个锚点附近形成星团，四成沿连线散开。条数越多，团越厚。
+function spreadOnPath(pts, count, seed) {
+  if (!count) return []
+  const segs = []
+  let total = 0
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i][0] - pts[i - 1][0]
+    const dy = pts[i][1] - pts[i - 1][1]
+    const len = Math.hypot(dx, dy) || 0.001
+    segs.push({ a: pts[i - 1], b: pts[i], dx, dy, len, at: total })
+    total += len
+  }
+  const at = (d) => {
+    const s = segs.find((g) => d <= g.at + g.len) || segs[segs.length - 1]
+    const k = Math.min(1, Math.max(0, (d - s.at) / s.len))
+    return {
+      x: s.a[0] + (s.b[0] - s.a[0]) * k,
+      y: s.a[1] + (s.b[1] - s.a[1]) * k,
+      nx: -s.dy / s.len,
+      ny: s.dx / s.len,
+    }
+  }
+  const anchorD = [0]
+  for (const s of segs) anchorD.push(s.at + s.len)
+
+  const out = []
+  const base = Math.min(count, pts.length)
+  for (let i = 0; i < base; i++) {
+    const idx = base === 1 ? 0 : Math.round((i * (pts.length - 1)) / (base - 1))
+    out.push({ x: pts[idx][0], y: pts[idx][1], major: true })
+  }
+  for (let i = out.length; i < count; i++) {
+    let d
+    if (skyRand(seed + i, 11) < 0.62) {
+      // 聚团：落在某个锚点前后一小段
+      const ai = Math.floor(skyRand(seed + i, 13) * anchorD.length)
+      d = anchorD[ai] + (skyRand(seed + i, 17) - 0.5) * total * 0.14
+    } else {
+      d = skyRand(seed + i, 19) * total
+    }
+    d = Math.min(total - 0.01, Math.max(0.01, d))
+    const p = at(d)
+    const j = (skyRand(seed + i, 23) - 0.5) * 5.2
+    out.push({ x: p.x + p.nx * j, y: p.y + p.ny * j, major: false })
+  }
+  return out
+}
+
 const skyMonths = computed(() => {
-  const cells = Array.from({ length: 12 }, (_, i) => ({ m: i + 1, stars: [], line: '' }))
+  const cells = ZODIAC_FIT.map((z) => ({
+    m: z.m,
+    name: z.name,
+    sym: z.sym,
+    rail: z.pts.map((p) => `${p[0]},${p[1]}`).join(' '),
+    stars: [],
+  }))
   const list = store.entries.filter((e) => yearOf(e.created_at) === skyYear.value)
   for (const e of list) {
     const d = new Date(Number(e.created_at) || Date.now())
     const cell = cells[d.getMonth()]
     if (!cell) continue
     const text = String(e.content || '')
-    const seed = e.id || 1
     cell.stars.push({
       id: e.id,
       entry: e,
       title: e.title || '',
       ymd: e.date || `${d.getFullYear()}-${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())}`,
       snippet: text.replace(/\s+/g, ' ').trim().slice(0, 46) || '（这段记忆没有正文）',
-      // 位置留边距，星点不会贴着格子边缘被裁掉
-      x: +(12 + skyRand(seed, 1) * 76).toFixed(2),
-      y: +(11 + skyRand(seed, 2) * 44).toFixed(2),
-      r: +(1.9 + Math.min(2.6, text.length / 120)).toFixed(2),
-      alpha: +(0.62 + Math.min(0.38, text.length / 400)).toFixed(2),
+      len: text.length,
+      r: 1,
+      alpha: +(0.62 + Math.min(0.38, text.length / 380)).toFixed(2),
     })
   }
   for (const cell of cells) {
+    // 同一月的星按写作时间排：第一条在轮廓起点，最后一条在终点，时间线沿着星座走
     cell.stars.sort((a, b) => (a.entry.created_at || 0) - (b.entry.created_at || 0))
-    if (cell.stars.length > 1) cell.line = cell.stars.map((s) => `${s.x},${s.y}`).join(' ')
+    const pos = spreadOnPath(ZODIAC_FIT[cell.m - 1].pts, cell.stars.length, cell.m * 131)
+    cell.stars.forEach((s, i) => {
+      const p = pos[i]
+      s.x = +p.x.toFixed(2)
+      s.y = +p.y.toFixed(2)
+      s.major = !!p.major
+      // 亮星（站锚点）明显大一号，散星小而暗 —— 有层次才像星图，全一样大就是珠链
+      const base = p.major ? 0.74 : 0.4
+      const grow = p.major ? 0.5 : 0.32
+      s.r = +(base + Math.min(grow, s.len / (p.major ? 700 : 900))).toFixed(2)
+    })
   }
   return cells
 })
 const skyStars = computed(() => skyMonths.value.reduce((n, c) => n + c.stars.length, 0))
 const skyMonthCount = computed(() => skyMonths.value.filter((c) => c.stars.length).length)
+const skyCell = computed(() => skyMonths.value[skyMonth.value - 1] || skyMonths.value[0])
+
+function skyStep(d) {
+  skyMonth.value = ((skyMonth.value - 1 + d + 12) % 12) + 1
+  skyHover.value = null
+}
+function skyGo(m) {
+  skyMonth.value = m
+  skyHover.value = null
+}
 
 function openSky() {
-  // 默认落在"记忆最多的那一年"，没有记忆的年份不占地方
+  // 默认落在"记忆最多的那一年、那个月"，没有记忆的年份不占地方
   const count = new Map()
   for (const e of store.entries) {
     const y = yearOf(e.created_at)
@@ -1636,6 +1802,22 @@ function openSky() {
     }
   }
   skyYear.value = best
+  // 月份也落在最多的那个月：一进来就是最密的一页，不用先翻
+  const perMonth = new Map()
+  for (const e of store.entries) {
+    if (yearOf(e.created_at) !== best) continue
+    const m = new Date(Number(e.created_at) || Date.now()).getMonth() + 1
+    perMonth.set(m, (perMonth.get(m) || 0) + 1)
+  }
+  let bm = new Date().getMonth() + 1
+  let bmax = 0
+  for (const [m, n] of perMonth) {
+    if (n > bmax) {
+      bm = m
+      bmax = n
+    }
+  }
+  skyMonth.value = bm
   skyHover.value = null
   showSky.value = true
 }
@@ -4315,7 +4497,9 @@ async function doRemove() {
 }
 .sky {
   width: min(920px, 100%);
-  max-height: 86vh;
+  /* ★ 必须给确定高度：body / stage / svg 三层都是 flex:1，
+     只写 max-height 时 svg 的 basis 是 0，会被压成 0 高（桌面上就是一整块空白） */
+  height: min(86vh, 760px);
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -4385,50 +4569,131 @@ async function doRemove() {
 .sky-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px 16px;
-}
-.sky-cell {
-  border-radius: 12px;
-  padding: 8px 8px 4px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-}
-.sky-cell.empty {
-  opacity: 0.45;
-}
-.sky-cell-head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 2px;
+  flex-direction: column;
+  padding: 10px 16px 4px;
 }
-.sky-m {
-  font-size: 12px;
+/* 月份条：12 个月各一页。有星的月份点更实，当前页是亮的 */
+.sky-months {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  padding: 2px 0 8px;
+}
+.sky-mbtn {
+  width: 27px;
+  height: 27px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(226, 220, 250, 0.42);
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+.sky-mbtn.has {
+  background: rgba(255, 214, 140, 0.14);
   color: #ffe6b0;
 }
-.sky-n {
-  font-size: 10.5px;
+.sky-mbtn.on {
+  background: #ffe4a3;
+  color: #2a2350;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(255, 214, 140, 0.3);
+}
+.sky-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: radial-gradient(90% 70% at 50% 42%, rgba(255, 220, 160, 0.06), transparent 72%);
+}
+.sky-zodiac {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px 0;
+}
+.sky-glyph {
+  font-size: 17px;
+  line-height: 1;
+  color: #ffe4a3;
+}
+.sky-zname {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffe6b0;
+  letter-spacing: 0.5px;
+}
+.sky-zcount {
+  margin-left: auto;
+  font-size: 11.5px;
   color: rgba(226, 220, 250, 0.6);
 }
 .sky-svg {
   display: block;
+  flex: 1 1 0;
+  min-height: 0;
   width: 100%;
-  height: auto;
-  aspect-ratio: 100 / 66;
   overflow: visible;
 }
-.sky-line {
+.sky-dust circle {
+  fill: #cfc0ff;
+}
+.sky-rail {
   fill: none;
-  stroke: rgba(255, 226, 170, 0.3);
-  stroke-width: 0.55;
+  stroke: rgba(255, 226, 170, 0.22);
+  /* 虚线：实线太像折线图，虚线才是星图上"这两颗是一组"的示意 */
+  stroke-dasharray: 1.4 1.6;
+  stroke-width: 0.3;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+/* 空月份：轮廓退到最暗，只当"这个星座在这儿"的暗示，不跟提示文字抢 */
+.sky-rail.dim {
+  opacity: 0.38;
+}
+.sky-void {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 54%;
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: rgba(226, 220, 250, 0.45);
+  pointer-events: none;
+}
+.sky-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 58px;
+  border: none;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(240, 234, 255, 0.65);
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.sky-nav:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #fff6d8;
+}
+.sky-nav.prev {
+  left: 2px;
+}
+.sky-nav.next {
+  right: 2px;
 }
 .sky-star {
   cursor: pointer;
@@ -6770,7 +7035,7 @@ async function doRemove() {
     justify-content: flex-end;
   }
 
-  /* 记忆星座：手机上是底部抽屉，12 个月改 3 列 × 4 行。
+  /* 记忆星座：手机上是底部抽屉，一个月一页，12 个月用一行圆点翻。
      星点热区靠 SVG 里那层透明 circle（r+5），不然 1~2px 的星根本点不中。 */
   .sky-mask {
     padding: 0;
@@ -6782,6 +7047,9 @@ async function doRemove() {
   }
   .sky {
     width: 100%;
+    /* 手机上让抽屉高度跟着内容走：星座按宽度定高（366→241），
+       硬撑 90dvh 会在星座上下留出两百多像素的空白 */
+    height: auto;
     max-height: 90dvh;
     border-radius: 18px 18px 0 0;
   }
@@ -6807,13 +7075,47 @@ async function doRemove() {
   .sky-hit {
     r: 13.5;
   }
-  .sky-body {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    padding: 10px 12px;
+  /* 手机屏窄，星点按相对单位算出来只有 3~5px，统一提到 0.9（约 7px） */
+  .sky-dot {
+    r: 0.9;
   }
-  .sky-cell {
-    padding: 7px 7px 3px;
+  .sky-body {
+    padding: 8px 12px 2px;
+  }
+  /* 12 个月点：10/11/12 是两位数，固定 24px 宽会把"12"拆成上下两行，
+     所以宽度改成自适应（min-width + padding），一排 333px 在 366px 内刚好放下 */
+  .sky-months {
+    gap: 3px;
+    padding-bottom: 6px;
+  }
+  .sky-mbtn {
+    width: auto;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 3px;
+    font-size: 10px;
+    white-space: nowrap;
+    flex: none;
+  }
+  .sky-stage {
+    min-height: 0;
+  }
+  /* 手机：高度跟着宽度走，星座正好铺满一屏宽 */
+  .sky-svg {
+    flex: none;
+    height: auto;
+    aspect-ratio: 100 / 62;
+  }
+  .sky-zodiac {
+    padding: 4px 8px 0;
+  }
+  .sky-zname {
+    font-size: 12px;
+  }
+  .sky-nav {
+    width: 30px;
+    height: 50px;
+    font-size: 18px;
   }
   .sky-foot {
     height: calc(62px + env(safe-area-inset-bottom));
