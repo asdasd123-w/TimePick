@@ -5117,22 +5117,14 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  /* 常驻微动：照片以 16s 周期缓慢推拉（合成层 transform，不重绘）。
-     不悬停时整排卡片都在轻轻呼吸，是页面"活着"的主要来源；
-     悬停时暂停在当前帧，方便看清细节（也避免和卡片抬升抢注意力）。
-     周期别超过 20s：再慢就变成"看不出在动"，用户会以为页面是死的。 */
-  animation: photo-drift 16s ease-in-out infinite alternate;
-}
-@keyframes photo-drift {
-  from {
-    transform: scale(1);
-  }
-  to {
-    transform: scale(1.09);
-  }
+  /* ★ 照片只做「悬停时推近」，不做常驻动画。
+     试过给 img 挂 16s 的 scale 动画：它会成为合成层，连带整张卡片一起层化，
+     卡片里的文字按低分辨率重采样再放大 → 整页发虚（实测截图对比确认）。
+     常驻的"活"交给入场错峰和岛屿漂浮，阅读页保持锐利更重要。 */
+  transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 .entry-card:hover .entry-photo img {
-  animation-play-state: paused;
+  transform: scale(1.045);
 }
 
 /* 没有照片时的占位块 */
@@ -7233,10 +7225,6 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   .entry-photo {
     height: 62px;
     border-radius: 7px;
-  }
-  /* 手机上整排卡片同时缓慢推拉，小屏看着晕、也白耗电，直接停掉 */
-  .entry-photo img {
-    animation: none;
   }
 
   .entry-no-photo {
