@@ -844,6 +844,13 @@
                   }"
                 >
                   <line :x1="m.x" :y1="m.y" :x2="m.x + m.ux * m.len" :y2="m.y + m.uy * m.len" />
+                  <!-- 流星核：只有一根渐变线看着像"斜着的杠"，加个亮核才像流星 -->
+                  <circle
+                    :cx="m.x + m.ux * m.len"
+                    :cy="m.y + m.uy * m.len"
+                    :r="+(m.w * 1.4).toFixed(2)"
+                    class="sky-met-core"
+                  />
                 </g>
               </g>
 
@@ -4908,6 +4915,9 @@ async function doRemove() {
   stroke: url(#skyMet);
   stroke-width: var(--w, 0.3);
   stroke-linecap: round;
+}
+.sky-met-core {
+  fill: #fffdf2;
 }
 @keyframes skyShoot {
   0%,
