@@ -5,7 +5,9 @@
     <!-- 科学标注：只在角落说明"这是什么"，绝不压在星体上（星上不写字） -->
     <div class="labsky-tag" aria-hidden="true">
       <span class="labsky-tag-k">太阳系 · 粒子模拟</span>
-      <span class="labsky-tag-v">{{ items.length }} 个观测目标 · {{ orbits.length }} 条轨道</span>
+      <span class="labsky-tag-v">
+        {{ items.length }} 个观测目标<i v-if="orbits.length"> · {{ orbits.length }} 条轨道</i>
+      </span>
     </div>
     <div class="labsky-hint" aria-hidden="true">
       <span class="labsky-hint-desk">拖拽旋转 · 滚轮缩放 · 点行星定位</span>
@@ -538,8 +540,6 @@ function build(THREE) {
     })
   })
 
-  // 只有一颗记忆时，也给它一条环
-  if (!planets.length) orbits.value.push(minOrb)
 
   /* ---- 小行星带 / 柯伊伯带 ---- */
   const belt = (() => {
@@ -1013,6 +1013,9 @@ watch(
   font-size: 10.5px;
   letter-spacing: 0.06em;
   color: #cfd6ff;
+}
+.labsky-tag-v i {
+  font-style: normal;
 }
 .labsky-tag-v {
   font-size: 9.5px;

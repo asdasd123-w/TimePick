@@ -869,7 +869,7 @@
             />
 
             <svg
-              v-if="!skyIsLab"
+              v-if="!skyIsLab || labFail"
               class="sky-svg"
               viewBox="0 0 100 62"
               preserveAspectRatio="xMidYMid meet"
@@ -1168,7 +1168,7 @@
             <span>{{ skyYear }} 年 · 12 个星座里共 {{ skyStars }} 颗星 · 点亮了 {{ skyMonthCount }} 个月</span>
             <em class="sky-keys">点一格进那个月</em>
           </template>
-          <template v-else-if="skyIsLab && labPick">
+          <template v-else-if="skyIsLab && labPick && !labFail">
             <b>{{ labPick.title || '无题' }}</b>
             <span>{{ labPick.ymd }} · {{ labPick.len }} 字 · 已定位到第 {{ labPickOrbit }} 条轨道</span>
             <em class="sky-keys">再点一次打开</em>
@@ -2576,6 +2576,8 @@ function labAutoPick() {
     labHoverId.value = null
     return
   }
+  // 上一次 WebGL 失败过：换月回来再试一次，别一次失败就永久退化成 2D
+  labFail.value = false
   const hero = skyCell.value.stars.find((s) => s.hero) || skyCell.value.stars[0]
   labPickId.value = hero ? hero.id : null
   // 手机侧栏是横滑的：默认选中的那条可能在屏幕外，得把它带进来
@@ -5528,6 +5530,14 @@ async function doRemove() {
   font-size: 9.5px;
   letter-spacing: 0.08em;
   color: rgba(186, 230, 253, 0.9);
+}
+.sky-stage.lab-mode .sky-void {
+  z-index: 4;
+}
+.sky-stage.lab-mode .sky-void-act {
+  border-color: rgba(125, 211, 252, 0.5);
+  background: rgba(56, 189, 248, 0.14);
+  color: #cfeaff;
 }
 .sky-stage.lab-mode .sky-nav {
   z-index: 4;
