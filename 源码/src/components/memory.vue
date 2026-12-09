@@ -820,7 +820,8 @@
             </button>
           </div>
 
-          <template v-else>
+          <div v-else class="sky-main">
+          <div class="sky-col">
           <!-- 月份条：12 个月各一页，有星的月份点更亮 -->
           <div class="sky-months" role="tablist" aria-label="月份">
             <button
@@ -848,13 +849,13 @@
             <div class="sky-zodiac">
               <span class="sky-glyph" aria-hidden="true">{{ skyCell.sym }}</span>
               <span class="sky-zname">{{ skyCell.m }} 月 · {{ skyCell.name }}</span>
-              <span class="sky-zcount">{{ skyCell.stars.length }} 颗星</span>
             </div>
 
             <svg
               class="sky-svg"
               viewBox="0 0 100 62"
               preserveAspectRatio="xMidYMid meet"
+              :style="{ transform: `perspective(1100px) rotateX(${skyTilt.rx}deg) rotateY(${skyTilt.ry}deg)` }"
               :aria-label="`${skyCell.m} 月 ${skyCell.name}，${skyCell.stars.length} 颗星`"
             >
               <defs>
@@ -975,6 +976,47 @@
               </g>
               </g>
 
+              <!-- 轨道：三圈倾斜椭圆 + 环上小星。它是"星系"而不是"线稿"的关键 ——
+                   椭圆的透视就是 3D，不需要真的三维场景 -->
+              <g class="sky-depth" style="--k: 1.18" aria-hidden="true">
+                <g class="sky-orbits" :style="{ '--pw': skyCell.power || 0 }">
+                  <template v-for="(o, i) in skyCell.orbits" :key="'orb' + i">
+                    <ellipse
+                      :cx="skyCell.cx"
+                      :cy="skyCell.cy"
+                      :rx="o.rx"
+                      :ry="o.ry"
+                      :transform="`rotate(-14 ${skyCell.cx} ${skyCell.cy})`"
+                      class="ring"
+                      :style="{ opacity: o.o }"
+                    />
+                    <!-- 环上一小段亮弧在走：轨道是"在转"的，不是画上去的圈 -->
+                    <ellipse
+                      :cx="skyCell.cx"
+                      :cy="skyCell.cy"
+                      :rx="o.rx"
+                      :ry="o.ry"
+                      :transform="`rotate(-14 ${skyCell.cx} ${skyCell.cy})`"
+                      class="arc"
+                      :style="{
+                        opacity: +(o.o * 1.7).toFixed(2),
+                        animationDuration: `${34 + i * 11}s`,
+                        animationDelay: `${-i * 7}s`,
+                        '--per': +(2 * Math.PI * Math.sqrt((o.rx * o.rx + o.ry * o.ry) / 2)).toFixed(1),
+                      }"
+                    />
+                  </template>
+                  <circle
+                    v-for="(d, i) in skyCell.orbitDots"
+                    :key="'od' + i"
+                    :cx="d.x"
+                    :cy="d.y"
+                    :r="d.r"
+                    :style="{ opacity: d.o }"
+                  />
+                </g>
+              </g>
+
               <!-- 星座骨架先画好：虚线是"这两颗是一组"的示意，永远在；
                    写进这个月的记忆才在上面点成亮星 -->
               <g class="sky-depth" style="--k: 1.55">
@@ -995,7 +1037,7 @@
                 v-for="s in skyCell.stars"
                 :key="s.id"
                 class="sky-star"
-                :class="{ hero: s.hero }"
+                :class="{ hero: s.hero, hot: skyHover === s }"
                 :style="{ animationDelay: `${s.inDelay}s` }"
                 @mouseenter="skyHover = s"
                 @mouseleave="skyHover = null"
@@ -1039,16 +1081,24 @@
                 />
                 <!-- 透明热区：星点本身只有 1~2px，手机上直接点根本点不中
                      （手机上再用 CSS 的 r 属性放大一圈，见断点里的 .sky-hit） -->
+                <!-- 48 小时内写的：一圈扩散出去的光环 —— "刚点亮的那颗"看得见 -->
+                <circle
+                  v-if="s.fresh"
+                  :cx="s.x"
+                  :cy="s.y"
+                  :r="+(s.r * 2.4).toFixed(2)"
+                  class="sky-fresh"
+                />
                 <circle :cx="s.x" :cy="s.y" :r="s.r + 8" class="sky-hit" />
                 <text
-                  v-if="s.label"
+                  v-if="s.label || (skyHover === s && s.hoverLabel)"
                   class="sky-label"
-                  :class="`t${s.labelTier}`"
+                  :class="s.label ? `t${s.labelTier}` : 't1'"
                   :x="s.lx"
                   :y="s.ly"
                   :text-anchor="s.lanchor"
                 >
-                  {{ s.label }}
+                  {{ s.label || s.hoverLabel }}
                 </text>
               </g>
               </g>
@@ -1062,7 +1112,36 @@
             <button class="sky-nav prev" type="button" aria-label="上个月" @click="skyStep(-1)">‹</button>
             <button class="sky-nav next" type="button" aria-label="下个月" @click="skyStep(1)">›</button>
           </div>
-          </template>
+          </div>
+
+          <!-- ★ 右侧记忆栏：星空是"这个月长什么样"，这一栏是"这个月都是什么"。
+               两边必须能互相指认：鼠标划过一行，星空里那颗星就亮起来并露出名字；
+               点一行就翻开那条记忆。没有这一栏，星空再美也只是个装饰。 -->
+          <aside v-if="skyRows.length" class="sky-side" aria-label="这个月的记忆">
+            <div class="side-head">
+              <span>本月的记忆</span>
+              <em>{{ skyCell.stars.length }} 条</em>
+            </div>
+            <div class="side-list">
+              <button
+                v-for="s in skyRows"
+                :key="'row' + s.id"
+                class="side-row"
+                :class="{ hot: skyHover === s, hero: s.hero }"
+                type="button"
+                @mouseenter="skyHover = s"
+                @mouseleave="skyHover = null"
+                @focus="skyHover = s"
+                @blur="skyHover = null"
+                @click="openSkyStar(s)"
+              >
+                <i class="side-dot" aria-hidden="true" />
+                <span class="side-t">{{ s.title || '无题' }}</span>
+                <span class="side-m">{{ s.md }} · {{ s.len }} 字</span>
+              </button>
+            </div>
+          </aside>
+          </div>
         </div>
 
         <div class="sky-foot">
@@ -1429,7 +1508,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMemoriesStore, TIME_OPTIONS } from '@/stores/memories'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
@@ -1853,7 +1932,10 @@ watch(() => capsules.value.length, () => scheduleCapsuleUnlock())
 //   条数少时星落在这个星座最亮的几颗锚点上，条数一多就沿连线加密 —— 越写越稠密；
 //   删掉一条，那颗星当场消失，剩下的重新匀开。所以"数据量"是看得见的。
 const showSky = ref(false)
-const skyHover = ref(null)
+// ★ 必须是 shallowRef：`ref(obj)` 会把对象包成 reactive 代理，
+//   于是 `skyHover === s`（模板里 v-for 的原始对象）永远为 false ——
+//   列表划过、星星高亮全都不亮，而且一点报错都没有（坑了一整轮）。
+const skyHover = shallowRef(null)
 const skyYear = ref(0)
 const skyMonth = ref(1)
 // 手机上画布窄：标签字号要放大到 3 单位才看得清，于是"能标几个、写几个字"
@@ -1895,6 +1977,14 @@ function skyParallax(e) {
 function skyParReset() {
   skyPar.value = { x: 0, y: 0 }
 }
+// 3D 俯仰：整片星空跟着指针轻微转一个角度（±3° / ±4°）。
+// ★ 不做真 three.js 的三维场景：星座形状是 2D 锚点，改真 3D 等于把 12 个
+//   星座全部重画成三维坐标，手机 GPU 还要多扛一个 WebGL 上下文。
+//   矢量图形转 3° 依然锐利，得到的是"平面在空间里"的错觉 —— 这才是要的。
+const skyTilt = computed(() => ({
+  rx: (-skyPar.value.y * 3).toFixed(2),
+  ry: (skyPar.value.x * 4).toFixed(2),
+}))
 // 键盘：← → 翻月，Esc 先退全年视图、再关星空（桌面端翻 12 个月不用一直点圆点）
 function skyKeydown(e) {
   if (!showSky.value) return
@@ -2029,7 +2119,7 @@ function fitZodiac(lines, maxW = 50, maxH = 36) {
 const ZODIAC_FIT = computed(() =>
   ZODIAC.map((z) => ({
     ...z,
-    lines: skyNarrow.value ? fitZodiac(z.lines, 70, 50) : fitZodiac(z.lines, 53, 40),
+    lines: skyNarrow.value ? fitZodiac(z.lines, 70, 50) : fitZodiac(z.lines, 58, 42),
   })),
 )
 
@@ -2189,7 +2279,15 @@ function flarePath(x, y, r, k = 2.9) {
 }
 
 const skyMonths = computed(() => {
-  const cells = ZODIAC_FIT.value.map((z) => ({
+  const cells = ZODIAC_FIT.value.map((z) => {
+    // 星域中心：整个星座的外接框中心（不取单颗星）。三圈椭圆套在外面，
+    // 倾斜的椭圆是这张图里"3D"感最强的一笔 —— 太阳系那套观感就是它给的。
+    const flat = z.lines.flat()
+    const xs = flat.map((q) => q[0])
+    const ys = flat.map((q) => q[1])
+    const cx = +((Math.min(...xs) + Math.max(...xs)) / 2).toFixed(2)
+    const cy = +((Math.min(...ys) + Math.max(...ys)) / 2).toFixed(2)
+    return {
     m: z.m,
     name: z.name,
     sym: z.sym,
@@ -2199,20 +2297,28 @@ const skyMonths = computed(() => {
     // 骨架主星位画成小星（不是圆点）：空月份也该看得出"星座是由星星连起来的"
     anchors: z.lines.flat().map(([x, y]) => ({ x, y, d: starPath(x, y, 0.32, 0.22) })),
     stars: [],
-  }))
+    cx,
+    cy,
+    hx: +((Math.max(...xs) - Math.min(...xs)) / 2).toFixed(2),
+  }
+  })
   const list = store.entries.filter((e) => yearOf(e.created_at) === skyYear.value)
   for (const e of list) {
     const d = new Date(Number(e.created_at) || Date.now())
     const cell = cells[d.getMonth()]
     if (!cell) continue
     const text = String(e.content || '')
+    const ts = Number(e.created_at) || Date.now()
     cell.stars.push({
       id: e.id,
       entry: e,
       title: e.title || '',
       ymd: e.date || `${d.getFullYear()}-${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())}`,
+      md: `${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())}`,
       snippet: text.replace(/\s+/g, ' ').trim().slice(0, 46) || '（这段记忆没有正文）',
       len: text.length,
+      // 48 小时内写的：在星空上多一圈扩散的光环 —— "刚点亮的这颗"看得见
+      fresh: Date.now() - ts < 48 * 3600 * 1000,
       r: 1,
       alpha: +(0.62 + Math.min(0.38, text.length / 380)).toFixed(2),
     })
@@ -2287,9 +2393,45 @@ const skyMonths = computed(() => {
       s.labelTier = 1
       labeled++
     }
+    // 散星多半轮不到标标题（位置不够）。但右侧列表悬停它时，得能在星空里
+    // 指出"就是这颗"——否则联动只对了几颗亮星，其余全是死的。
+    for (const s of cell.stars) {
+      if (s.label) continue
+      const raw = String(s.title || '').trim() || s.ymd.slice(5)
+      s.hoverLabel = raw.length > 14 ? `${raw.slice(0, 14)}…` : raw
+      const left = s.x > 74
+      s.lx = +(left ? s.x - 1.5 : s.x + 1.5).toFixed(2)
+      s.ly = +(s.y + 0.46).toFixed(2)
+      s.lanchor = left ? 'end' : 'start'
+    }
 
     // 连线点亮程度：写得越多，星座轮廓越亮 —— "这个月被点亮了多少"看得见，
     // 也让"多写一条"有即时反馈（不只是星数 +1 那种数字变化）
+    // 轨道环：三圈倾斜椭圆套在星域外面。★ 这一条才是"星系"而不是"线稿"的关键 ——
+    // 竖着的星图谁都画得出来，把视角一歪（椭圆 = 圆的透视）才有空间。
+    const tiltA = (-14 * Math.PI) / 180
+    const orbits = [0.94, 1.34, 1.74].map((k, i) => {
+      const rx = +Math.min(46, cell.hx * k).toFixed(1)
+      return { rx, ry: +(rx * 0.4).toFixed(1), o: +(0.26 - i * 0.055).toFixed(3) }
+    })
+    // 轨道上撒几颗小星：有"东西在绕着走"，环才不是画上去的装饰线
+    const orbitDots = []
+    orbits.forEach((o, oi) => {
+      for (let i = 0; i < 3 - oi; i++) {
+        const t = skyRand(cell.m * 97 + oi * 13 + i * 7, 61) * Math.PI * 2
+        const px = Math.cos(t) * o.rx
+        const py = Math.sin(t) * o.ry
+        orbitDots.push({
+          x: +(cell.cx + px * Math.cos(tiltA) - py * Math.sin(tiltA)).toFixed(2),
+          y: +(cell.cy + px * Math.sin(tiltA) + py * Math.cos(tiltA)).toFixed(2),
+          r: +(0.09 + skyRand(cell.m * 53 + i + oi * 5, 71) * 0.17).toFixed(2),
+          o: +(0.32 + skyRand(cell.m * 41 + i + oi, 73) * 0.34).toFixed(2),
+        })
+      }
+    })
+    cell.orbits = orbits
+    cell.orbitDots = orbitDots
+
     cell.power = +Math.min(1, cell.stars.length / 9).toFixed(3)
     cell.words = cell.stars.reduce((n, s) => n + s.len, 0)
     cell.heroTitle = hero ? String(hero.title || hero.ymd).trim().slice(0, 12) : ''
@@ -2299,11 +2441,15 @@ const skyMonths = computed(() => {
 const skyStars = computed(() => skyMonths.value.reduce((n, c) => n + c.stars.length, 0))
 const skyMonthCount = computed(() => skyMonths.value.filter((c) => c.stars.length).length)
 const skyCell = computed(() => skyMonths.value[skyMonth.value - 1] || skyMonths.value[0])
+// 右侧那一栏：新写的在最上面（打开就想看最近那条），跟星空里的位置无关
+const skyRows = computed(() =>
+  [...(skyCell.value?.stars || [])].sort((a, b) => (b.entry?.created_at || 0) - (a.entry?.created_at || 0)),
+)
 // 底部那行：没在悬停某颗星的时候，说这个月的"分量"（几颗星、多少字、最亮的是哪条）
 const skyFoot = computed(() => {
   const c = skyCell.value
   if (!c) return ''
-  if (!c.stars.length) return `${c.m} 月还没有星星，写一条就点亮一颗`
+  if (!c.stars.length) return `${c.m} 月还没有记忆`
   const w = c.words >= 10000 ? `${(c.words / 1000).toFixed(1)}k` : `${c.words}`
   const tail = c.heroTitle ? ` · 最亮的一颗「${c.heroTitle}」` : ''
   return `${c.m} 月 · ${c.stars.length} 颗星 · ${w} 字${tail}`
@@ -5063,9 +5209,9 @@ async function doRemove() {
   /* 夜空底色：偏暖的紫褐（跟项目里那套暖米 + 淡紫对齐），
      上面一层冷紫、右下角一层琥珀，星空才有纵深而不是一块死黑 */
   background:
-    radial-gradient(120% 82% at 50% -8%, rgba(146, 118, 198, 0.34), transparent 62%),
-    radial-gradient(86% 72% at 84% 106%, rgba(255, 190, 120, 0.2), transparent 66%),
-    linear-gradient(158deg, #251d38, #2b2243 52%, #342650);
+    radial-gradient(120% 82% at 50% -8%, rgba(146, 118, 198, 0.2), transparent 62%),
+    radial-gradient(86% 72% at 84% 106%, rgba(255, 190, 120, 0.12), transparent 66%),
+    linear-gradient(158deg, #1a142c, #171026 52%, #1e1633);
   color: #efe9ff;
 }
 .sky-head {
@@ -5149,6 +5295,126 @@ async function doRemove() {
   display: flex;
   flex-direction: column;
   padding: 10px 16px 4px;
+}
+/* 单月视图：左边是星空，右边是这个月的记忆清单。
+   左右必须能互相指认（划过一行，星空里那颗就亮），否则清单只是个列表。 */
+.sky-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 12px;
+}
+.sky-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.sky-side {
+  flex: none;
+  width: 218px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.07);
+}
+.side-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0 8px;
+  font-size: 11.5px;
+  color: rgba(255, 230, 176, 0.82);
+}
+.side-head em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: rgba(226, 220, 250, 0.42);
+}
+.side-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-right: 2px;
+}
+/* ★ 滚动条只在列表里出现，而且要细到几乎看不见：这块是夜空，不是表单 */
+.side-list::-webkit-scrollbar {
+  width: 3px;
+}
+.side-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 226, 180, 0.22);
+  border-radius: 999px;
+}
+.side-row {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.side-row:hover,
+.side-row.hot {
+  background: rgba(255, 226, 180, 0.09);
+  border-color: rgba(255, 226, 180, 0.22);
+  transform: translateX(-2px);
+}
+.side-dot {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #ffedc2;
+  box-shadow: 0 0 5px rgba(255, 220, 150, 0.85);
+}
+.side-row.hero .side-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: -1px;
+  background: #fff8e6;
+  box-shadow: 0 0 9px rgba(255, 226, 160, 1);
+}
+.side-t {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 12.5px;
+  color: rgba(248, 243, 255, 0.9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-row.hero .side-t {
+  color: #ffe6b0;
+  font-weight: 600;
+}
+.side-m {
+  grid-column: 2;
+  grid-row: 2;
+  font-size: 10.5px;
+  color: rgba(226, 220, 250, 0.44);
+}
+.side-empty {
+  margin: 14px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: rgba(226, 220, 250, 0.4);
 }
 /* 全年星图：12 个星座缩略同屏。空的月份故意压暗 —— 空白本身也是信息 */
 .sky-ov {
@@ -5273,11 +5539,12 @@ async function doRemove() {
   touch-action: none;
   /* 星星附近那团暖光：没有它，深底上的星像贴纸；有了它，才像"发光的夜空" */
   background:
-    /* 暗角：四周压暗、中心留亮 —— 这一层是"抬头看天"的错觉来源之一，
-       没有它，星空像一块长方形屏幕；有了它，视线自然收进星座里 */
-    radial-gradient(112% 94% at 50% 46%, transparent 44%, rgba(9, 6, 20, 0.66) 100%),
-    radial-gradient(92% 68% at 50% 40%, rgba(255, 214, 150, 0.1), transparent 70%),
-    radial-gradient(58% 48% at 18% 106%, rgba(178, 140, 220, 0.12), transparent 72%);
+    /* 天底：近黑（不是纯黑，留一点冷紫），星星才亮得起来、也才像"外面是天" */
+    radial-gradient(96% 74% at 50% 42%, rgba(58, 46, 92, 0.55), transparent 72%),
+    radial-gradient(58% 48% at 18% 106%, rgba(120, 96, 170, 0.22), transparent 72%),
+    /* 暗角：四周压暗、中心留亮 —— 视线自然收进星座里 */
+    radial-gradient(112% 94% at 50% 46%, transparent 40%, rgba(5, 3, 12, 0.82) 100%),
+    linear-gradient(#0d0a18, #0a0714);
 }
 .sky-zodiac {
   flex: none;
@@ -5297,17 +5564,19 @@ async function doRemove() {
   color: #ffe6b0;
   letter-spacing: 0.5px;
 }
-.sky-zcount {
-  margin-left: auto;
-  font-size: 11.5px;
-  color: rgba(226, 220, 250, 0.6);
-}
+
 .sky-svg {
   display: block;
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
   overflow: visible;
+  /* ★ 3D 俯仰必须写在这里、而不是给内部各层：SVG 是矢量，
+     转 3° 还是锐利的；真改成三维场景要把 12 个星座全部重画成三维坐标。
+     角度小、幅度小，才有"平面浮在空间里"的感觉，而不是"整块布在晃"。 */
+  transform-origin: 50% 50%;
+  transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
 }
 /* ★ 视差层：每层的 --k 就是它在"空间里有多近"。
    银河 0.34 → 流星 0.52 → 星尘 0.86 → 星座与记忆星 1.55。
@@ -5325,6 +5594,38 @@ async function doRemove() {
   pointer-events: none;
   animation: skyMistBreath 21s ease-in-out infinite;
 }
+/* 轨道：三圈倾斜椭圆。倾角（-14°）和扁率（ry/rx=0.4）是一致的 ——
+   同一套透视才像一个平面上的同心圆，随便歪就是三条画的圈。
+   虚线极细、极淡，慢慢流动：它是"空间"的暗示，不是主体。 */
+/* 底环：细、连续、极淡。★ 原来用虚线，在满是星尘的底上会被当成噪点；
+   轨道本来就该是一根干净的线，动的东西交给上面那段亮弧。 */
+.sky-orbits .ring {
+  fill: none;
+  /* ★ 0.075 单位在 1x 屏上只有 0.67px，实测"看不见"——她是环境线，
+     但环境线看不见就等于没做。0.11（≈1px）是能看见又不抢的下限。 */
+  stroke: rgba(150, 176, 236, 0.95);
+  stroke-width: 0.11;
+}
+/* 游走的亮弧：只有一小段，沿轨道慢慢跑一圈 —— "这个星系在转" */
+.sky-orbits .arc {
+  fill: none;
+  stroke: rgba(214, 230, 255, 0.95);
+  stroke-width: 0.11;
+  stroke-linecap: round;
+  stroke-dasharray: 9 999;
+  animation-name: skyOrbitSpin;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+@keyframes skyOrbitSpin {
+  to {
+    stroke-dashoffset: calc(var(--per, 120) * -1);
+  }
+}
+.sky-orbits circle {
+  fill: #d9e4ff;
+}
+
 /* 银河带：缓慢横漂 + 明暗呼吸。幅度很小，但整片背景因此一直在动 */
 .sky-galaxy {
   animation: skyGalaxyDrift 38s ease-in-out infinite alternate;
@@ -5401,9 +5702,9 @@ async function doRemove() {
    不是折线图；空月份靠 .dim 退到几乎看不见，但形状仍在那儿。 */
 .sky-rail {
   fill: none;
-  stroke: rgba(244, 247, 255, 0.52);
-  stroke-width: 0.06;
-  stroke-dasharray: 0.34 0.16;
+  stroke: rgba(246, 249, 255, 0.6);
+  stroke-width: 0.075;
+  stroke-dasharray: 0.46 0.13;
   stroke-linejoin: round;
   stroke-linecap: round;
   /* 虚线缓慢游走：骨架是"先画好的"，但不该是一张死线稿 */
@@ -5514,6 +5815,33 @@ async function doRemove() {
   filter: drop-shadow(0 0 2.2px rgba(255, 238, 190, 1));
 }
 /* 主角外围的一层极淡辉光：有它才不像"一个画得大一点的图标" */
+/* 48 小时内写的：一圈往外扩散的光环，放两遍就收 —— 不是常驻装饰，
+   是"你刚点亮了这一颗"的回执 */
+.sky-fresh {
+  fill: none;
+  stroke: rgba(255, 244, 210, 0.9);
+  stroke-width: 0.09;
+  opacity: 0;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: skyFresh 2.8s cubic-bezier(0.2, 0.6, 0.3, 1) 2;
+}
+@keyframes skyFresh {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+    stroke-width: 0.16;
+  }
+  22% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+    stroke-width: 0.03;
+  }
+}
 .sky-hero-haze {
   fill: url(#skyGlow);
   /* skyBreath 的透明度是按 --a 算的：这里不写 --a 的话动画里的 calc() 非法，
@@ -5575,17 +5903,27 @@ async function doRemove() {
   letter-spacing: 0.01px;
   pointer-events: none;
 }
-.sky-star:hover .sky-dot {
+/* 列表划过时，那颗星"站出来"一点：只是变色的话，在 20 颗星里找不到它 */
+.sky-star.hot .sky-dot,
+.sky-star.hot .sky-flare {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(1.5);
+}
+.sky-star:hover .sky-dot,
+.sky-star.hot .sky-dot {
   fill: #fffaf0;
   animation: none;
   opacity: 1;
   filter: drop-shadow(0 0 2.6px rgba(255, 236, 180, 1));
 }
-.sky-star:hover .sky-halo {
+.sky-star:hover .sky-halo,
+.sky-star.hot .sky-halo {
   animation: none;
   opacity: 0.85;
 }
-.sky-star:hover .sky-label {
+.sky-star:hover .sky-label,
+.sky-star.hot .sky-label {
   fill: #fff8e4;
   stroke: rgba(15, 11, 30, 0.96);
 }
@@ -5627,6 +5965,15 @@ html[data-motion='low'] .sky-svg .sky-galaxy {
   animation-duration: 120s !important;
   animation-iteration-count: infinite !important;
 }
+/* 轨道流动是"空间感"的信息，低动效档放慢，不关 */
+html[data-motion='low'] .sky-svg .sky-orbits .arc {
+  animation-duration: 120s !important;
+  animation-iteration-count: infinite !important;
+}
+html[data-motion='low'] .sky-svg .sky-fresh {
+  animation-duration: 6s !important;
+  animation-iteration-count: 2 !important;
+}
 html[data-motion='low'] .sky-svg .sky-mist {
   animation-duration: 48s !important;
   animation-iteration-count: infinite !important;
@@ -5645,6 +5992,18 @@ html[data-motion='low'] .sky-svg .sky-mist {
   html .sky-svg .sky-galaxy,
   html .sky-svg .sky-mist {
     animation: none !important;
+  }
+  html .sky-svg .sky-orbits .arc,
+  html .sky-svg .sky-fresh {
+    animation: none !important;
+  }
+  html .sky-svg {
+    transform: none !important;
+    transition: none !important;
+  }
+  html .sky-star.hot .sky-dot,
+  html .sky-star.hot .sky-flare {
+    transform: none !important;
   }
   /* 入场与视差也跟着停：开了"减少动态效果"的人不想再被画面带着动 */
   html .sky-star,
@@ -8185,6 +8544,59 @@ html[data-motion='low'] .sky-svg .sky-mist {
   }
   .sky-body {
     padding: 8px 12px 2px;
+  }
+  /* ★ 手机上不能留一列 218px 的记忆栏：366 宽的画布被吃掉一半，星座就废了。
+     改成星空在上、清单在下横着滑 —— 星空是主角，清单是索引，主次不能反。 */
+  .sky-main {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sky-side {
+    width: auto;
+    flex: none;
+    max-height: 92px;
+    padding: 7px 0 0;
+    border-left: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .side-head {
+    padding: 0 2px 6px;
+    font-size: 11px;
+  }
+  .side-list {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 6px;
+    padding-bottom: 3px;
+  }
+  .side-row {
+    flex: none;
+    width: 148px;
+    padding: 5px 7px;
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .side-row:hover,
+  .side-row.hot {
+    transform: none;
+  }
+  .side-t {
+    font-size: 11.5px;
+  }
+  .side-m {
+    font-size: 9.5px;
+  }
+  .side-empty {
+    margin: 2px 2px 0;
+    font-size: 11px;
+    line-height: 1.6;
+  }
+  /* 轨道线在 366 宽的画布上是 1 单位≈3.7px，0.075 会细到看不见 */
+  .sky-orbits .ring {
+    stroke-width: 0.14;
+  }
+  .sky-orbits .arc {
+    stroke-width: 0.2;
   }
   /* 12 个月点：10/11/12 是两位数，固定 24px 宽会把"12"拆成上下两行，
      所以宽度改成自适应（min-width + padding），一排 333px 在 366px 内刚好放下 */
