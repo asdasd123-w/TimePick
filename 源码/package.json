@@ -30,6 +30,7 @@
     "express": "^5.2.1",
     "node-sqlite3-wasm": "^0.8.60",
     "pinia": "^4.0.2",
+    "three": "^0.187.0",
     "vue": "^3.5.40",
     "vue-router": "^5.2.0"
   },

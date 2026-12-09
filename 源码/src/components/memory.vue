@@ -751,7 +751,7 @@
     <!-- 记忆星座：一年 12 个月各一团星，星点连线成星座，点星看那天的记忆。
          纯前端渲染（数据就是已加载的列表），不额外打接口。 -->
     <div v-if="showSky" class="sky-mask" @click.self="showSky = false">
-      <div class="sky">
+      <div class="sky" :class="{ lab: skyIsLab }">
         <div class="sky-head">
           <div class="sky-head-txt">
             <p class="sky-title">✦ 记忆星座</p>
@@ -841,6 +841,7 @@
 
           <div
             class="sky-stage"
+            :class="{ 'lab-mode': skyIsLab }"
             :style="{ '--px': skyPar.x, '--py': skyPar.y }"
             @pointermove="skyParallax"
             @pointerleave="skyParReset"
@@ -849,9 +850,26 @@
             <div class="sky-zodiac">
               <span class="sky-glyph" aria-hidden="true">{{ skyCell.sym }}</span>
               <span class="sky-zname">{{ skyCell.m }} 月 · {{ skyCell.name }}</span>
+              <span v-if="skyIsLab" class="sky-zchip">粒子实验室</span>
             </div>
 
+            <!-- ★ 12 月专用：三维粒子太阳系。这一页的星座是射手座，主题本来就是
+                 "宇宙/观测"，只有真的三维场景才配得上；其余 11 个月仍是 SVG 星图。
+                 星体上不写字、没有流星，文字只在右侧清单和底部信息条。 -->
+            <LabSky
+              v-if="skyIsLab && !labFail"
+              :items="skyCell.stars"
+              :selected-id="labPickId"
+              :hover-id="labHoverId"
+              :low="skyLabLow"
+              @pick="labPickIt"
+              @hover="labHoverId = $event"
+              @open="labOpenIt"
+              @fail="labFail = true"
+            />
+
             <svg
+              v-if="!skyIsLab"
               class="sky-svg"
               viewBox="0 0 100 62"
               preserveAspectRatio="xMidYMid meet"
@@ -1127,13 +1145,14 @@
                 v-for="s in skyRows"
                 :key="'row' + s.id"
                 class="side-row"
-                :class="{ hot: skyHover === s, hero: s.hero }"
+                :class="{ hot: skyIsLab ? String(labHoverId) === String(s.id) : skyHover === s, hero: s.hero, on: skyIsLab && String(labPickId) === String(s.id) }"
                 type="button"
-                @mouseenter="skyHover = s"
-                @mouseleave="skyHover = null"
-                @focus="skyHover = s"
-                @blur="skyHover = null"
-                @click="openSkyStar(s)"
+                :data-id="s.id"
+                @mouseenter="labHoverRow(s)"
+                @mouseleave="labLeaveRow"
+                @focus="labHoverRow(s)"
+                @blur="labLeaveRow"
+                @click="labClickRow(s)"
               >
                 <i class="side-dot" aria-hidden="true" />
                 <span class="side-t">{{ s.title || '无题' }}</span>
@@ -1148,6 +1167,11 @@
           <template v-if="skyOverview">
             <span>{{ skyYear }} 年 · 12 个星座里共 {{ skyStars }} 颗星 · 点亮了 {{ skyMonthCount }} 个月</span>
             <em class="sky-keys">点一格进那个月</em>
+          </template>
+          <template v-else-if="skyIsLab && labPick">
+            <b>{{ labPick.title || '无题' }}</b>
+            <span>{{ labPick.ymd }} · {{ labPick.len }} 字 · 已定位到第 {{ labPickOrbit }} 条轨道</span>
+            <em class="sky-keys">再点一次打开</em>
           </template>
           <template v-else-if="skyHover">
             <b>{{ skyHover.title || '无题' }}</b>
@@ -1522,6 +1546,8 @@ import { generateMemoryCover, getLastCoverError, isPermissionDenied } from '@/ap
 import { chatWithDeepSeek, refreshAiStatus, aiPermInfo, imageReady } from '@/api/deepseek'
 import { useVoiceInput, VOICE_MAX_SEC } from '@/composables/useVoiceInput'
 import IdleThought from './idleThought.vue'
+import LabSky from './labSky.vue'
+import { useSpacePrefsStore } from '@/stores/spacePrefs'
 
 const store = useMemoriesStore()
 const auth = useCloudAuthStore()
@@ -2509,6 +2535,8 @@ function openSky() {
   skyOverview.value = false
   skyParReset()
   showSky.value = true
+  // 落在 12 月时，顺手把选中态落到当月的"主角"上
+  labAutoPick()
 }
 // 空月那句"写一条就亮一颗"原来只是句漂亮话，现在真能点：
 // 先关星空（它 z-index 92，编辑弹窗要盖在上面），再开新建。
@@ -2521,6 +2549,70 @@ function openSkyStar(s) {
   // 详情弹窗盖在星空之上（层级 100 > 92），关掉详情还回到星空
   detailEntry.value = s.entry
 }
+
+/* ---- 12 月：三维粒子太阳系（其余月份仍是 SVG 星座图，互不影响） ----
+   这一页的"选中"是两段式：第一次点只是把镜头收过去（看得清是哪颗），
+   再点同一条才翻开记忆 —— 否则在星系里转一圈，手一滑就弹详情。 */
+const spacePrefs = useSpacePrefsStore()
+const skyIsLab = computed(() => skyMonth.value === 12)
+const skyLabLow = computed(() => spacePrefs.motion === '低')
+const labPickId = ref(null)
+const labHoverId = ref(null)
+// 3D 起不来（没有 WebGL / 上下文丢失）就回退到原来的星图，别让这一页开天窗
+const labFail = ref(false)
+const labPick = computed(() => {
+  if (!skyIsLab.value || labPickId.value == null) return null
+  return skyCell.value.stars.find((s) => String(s.id) === String(labPickId.value)) || null
+})
+// 选中那条在第几条轨道（越早写的越靠内圈）—— 这是"科学读数"，不是装饰
+const labPickOrbit = computed(() => {
+  if (!labPick.value) return 0
+  return skyCell.value.stars.findIndex((s) => String(s.id) === String(labPick.value.id)) + 1
+})
+// 进入 12 月默认选中"写得最长的那条"：一进来就有落点，侧栏也有明确的选中态
+function labAutoPick() {
+  if (!skyIsLab.value) {
+    labPickId.value = null
+    labHoverId.value = null
+    return
+  }
+  const hero = skyCell.value.stars.find((s) => s.hero) || skyCell.value.stars[0]
+  labPickId.value = hero ? hero.id : null
+  // 手机侧栏是横滑的：默认选中的那条可能在屏幕外，得把它带进来
+  if (hero) labRevealRow(hero.id)
+  labHoverId.value = null
+}
+function labHoverRow(s) {
+  if (skyIsLab.value) labHoverId.value = s?.id ?? null
+  else skyHover.value = s
+}
+function labLeaveRow() {
+  if (skyIsLab.value) labHoverId.value = null
+  else skyHover.value = null
+}
+function labClickRow(s) {
+  if (!skyIsLab.value) return openSkyStar(s)
+  if (String(labPickId.value) === String(s.id)) return openSkyStar(s)
+  labPickId.value = s.id
+  labRevealRow(s.id)
+}
+// 3D 里点了行星：同步右侧选中，并把那一行滚进视野（行多的时候不然看不见联动）
+function labRevealRow(id) {
+  nextTick(() => {
+    const row = document.querySelector(`.sky-side .side-row[data-id="${String(id)}"]`)
+    row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
+}
+function labPickIt(id) {
+  labPickId.value = id
+  labRevealRow(id)
+}
+function labOpenIt(id) {
+  const s = skyCell.value.stars.find((x) => String(x.id) === String(id))
+  if (s) openSkyStar(s)
+}
+// 月份/年份一变，选中态要跟着重新落点（否则会指到别的月的 id 上）
+watch([skyMonth, skyYear], labAutoPick)
 
 // ---- 问拾光（AI 记忆问答） ----
 // 这是「搜索」的另一种问法：搜不到关键词时，人其实想说的是"你帮我想想"。
@@ -5415,6 +5507,122 @@ async function doRemove() {
   font-size: 11.5px;
   line-height: 1.8;
   color: rgba(226, 220, 250, 0.4);
+}
+
+/* ===== 12 月 · 粒子实验室模式（只在 .sky.lab 下生效，其余月份完全不受影响） ===== */
+/* 星座标签浮在画布上方，不占布局：3D 场景要铺满整块舞台 */
+.sky-stage.lab-mode .sky-zodiac {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.sky-zchip {
+  align-self: center;
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.32);
+  background: rgba(56, 189, 248, 0.1);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: rgba(186, 230, 253, 0.9);
+}
+.sky-stage.lab-mode .sky-nav {
+  z-index: 4;
+  background: rgba(10, 12, 34, 0.42);
+  border: 1px solid rgba(125, 211, 252, 0.14);
+  backdrop-filter: blur(4px);
+}
+.sky-stage.lab-mode .sky-nav:hover {
+  background: rgba(30, 38, 82, 0.72);
+  border-color: rgba(125, 211, 252, 0.4);
+  color: #e0f2fe;
+}
+/* 12 月的"选中"要像天文台的当前观测目标：一圈冷光 + 左侧轨道色条 + 右侧指向 */
+.sky.lab .sky-side {
+  border-left-color: rgba(140, 150, 255, 0.14);
+}
+.sky.lab .side-head {
+  color: rgba(196, 208, 255, 0.82);
+}
+.sky.lab .side-head em {
+  color: rgba(160, 176, 224, 0.5);
+}
+.sky.lab .side-row {
+  position: relative;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+.sky.lab .side-row.hot {
+  background: rgba(90, 120, 255, 0.1);
+  border-color: rgba(125, 160, 255, 0.28);
+  transform: translateX(-2px);
+}
+.sky.lab .side-row.on {
+  background: linear-gradient(90deg, rgba(110, 120, 255, 0.26), rgba(80, 96, 220, 0.06));
+  border-color: rgba(150, 160, 255, 0.5);
+  box-shadow:
+    inset 0 0 0 1px rgba(160, 170, 255, 0.14),
+    0 0 16px rgba(90, 110, 255, 0.22);
+  transform: translateX(-2px);
+}
+.sky.lab .side-row.on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #7dd3fc, #8b8bf7);
+  box-shadow: 0 0 8px rgba(125, 211, 252, 0.9);
+}
+.sky.lab .side-row.on::after {
+  content: '›';
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  color: rgba(186, 230, 253, 0.85);
+}
+.sky.lab .side-row.on .side-t,
+.sky.lab .side-row.hot .side-t {
+  color: #f2f5ff;
+}
+.sky.lab .side-row.on .side-t {
+  font-weight: 600;
+}
+.sky.lab .side-row.on .side-m {
+  color: rgba(186, 200, 255, 0.68);
+}
+/* 点：平时是"行星"，选中时是一颗带环的亮星 */
+.sky.lab .side-dot {
+  width: 6px;
+  height: 6px;
+  background: #cbd5ff;
+  box-shadow: 0 0 6px rgba(129, 140, 248, 0.9);
+}
+.sky.lab .side-row.on .side-dot,
+.sky.lab .side-row.hero .side-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: -1px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 2px rgba(125, 211, 252, 0.22),
+    0 0 12px rgba(165, 180, 252, 1);
+}
+.sky.lab .side-row.hero:not(.on) .side-t {
+  color: rgba(214, 224, 255, 0.95);
+}
+.sky.lab .sky-foot b {
+  color: #e0e9ff;
 }
 /* 全年星图：12 个星座缩略同屏。空的月份故意压暗 —— 空白本身也是信息 */
 .sky-ov {
@@ -8615,6 +8823,10 @@ html[data-motion='low'] .sky-svg .sky-mist {
   }
   .sky-stage {
     min-height: 0;
+  }
+  /* 12 月的 3D 舞台是绝对定位铺满的，没有 SVG 撑高度：手机上必须自己给一屏 */
+  .sky-stage.lab-mode {
+    min-height: min(54vh, 380px);
   }
   /* 手机：高度跟着宽度走，星座正好铺满一屏宽 */
   .sky-svg {
