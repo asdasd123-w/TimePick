@@ -812,10 +812,17 @@
                   <stop offset="38%" stop-color="#ffd88f" stop-opacity="0.3" />
                   <stop offset="100%" stop-color="#ffc978" stop-opacity="0" />
                 </radialGradient>
+                <!-- 银河带：一条斜着铺过去的淡雾带，比 skyMist 更薄更宽，
+                     让深底有"方向"，不然整块背景是平的 -->
+                <radialGradient id="skyBand" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#e8dcc8" stop-opacity="0.04" />
+                  <stop offset="45%" stop-color="#bdb4e0" stop-opacity="0.03" />
+                  <stop offset="100%" stop-color="#8f7ad0" stop-opacity="0" />
+                </radialGradient>
                 <!-- 银河雾：让深底不死黑，把暖米色接回来（跟项目整体同一个暖调） -->
                 <radialGradient id="skyMist" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stop-color="#ffd79a" stop-opacity="0.1" />
-                  <stop offset="60%" stop-color="#e8b7c8" stop-opacity="0.05" />
+                  <stop offset="0%" stop-color="#ffd79a" stop-opacity="0.075" />
+                  <stop offset="60%" stop-color="#dcc0d8" stop-opacity="0.04" />
                   <stop offset="100%" stop-color="#8f7ad0" stop-opacity="0" />
                 </radialGradient>
                 <!-- 流星拖尾：尾巴全透明，头才是亮的（主线亮度压着，别比星点扎眼） -->
@@ -826,6 +833,11 @@
                 </linearGradient>
               </defs>
 
+              <!-- 银河带：压在最底，缓慢横漂 —— 背景不能是死的一张图 -->
+              <g class="sky-galaxy" aria-hidden="true">
+                <ellipse cx="50" cy="44" rx="66" ry="7" fill="url(#skyBand)" transform="rotate(-15 50 44)" />
+                <ellipse cx="50" cy="44" rx="42" ry="3.4" fill="url(#skyBand)" transform="rotate(-15 50 44)" />
+              </g>
               <ellipse cx="50" cy="38" rx="48" ry="27" fill="url(#skyMist)" class="sky-mist" aria-hidden="true" />
 
               <!-- 流星：压在整张图最底下（连暗星都在它上面），是背景氛围，
@@ -856,14 +868,33 @@
 
               <!-- 背景暗星：只是底噪，不参与点击 → 用户不会把装饰当成自己的记忆 -->
               <g class="sky-dust" aria-hidden="true">
-                <circle
-                  v-for="(d, i) in skyDust"
-                  :key="'dust' + i"
-                  :cx="d.x"
-                  :cy="d.y"
-                  :r="d.r"
-                  :style="{ opacity: d.o }"
-                />
+                <template v-for="(d, i) in skyDust" :key="'dust' + i">
+                  <path
+                    v-if="d.d"
+                    :d="d.d"
+                    class="dust-star"
+                    :class="{ tw: d.tw }"
+                    :style="{
+                      '--o': d.o,
+                      opacity: d.o,
+                      animationDuration: `${d.dur}s`,
+                      animationDelay: `${d.delay}s`,
+                    }"
+                  />
+                  <circle
+                    v-else
+                    :cx="d.x"
+                    :cy="d.y"
+                    :r="d.r"
+                    :class="{ tw: d.tw }"
+                    :style="{
+                      '--o': d.o,
+                      opacity: d.o,
+                      animationDuration: `${d.dur}s`,
+                      animationDelay: `${d.delay}s`,
+                    }"
+                  />
+                </template>
               </g>
               <!-- 浮尘：少量、慢慢上飘，纯氛围 -->
               <g class="sky-particles" aria-hidden="true">
@@ -884,9 +915,16 @@
 
               <!-- 星座骨架先画好：虚线是"这两颗是一组"的示意，永远在；
                    写进这个月的记忆才在上面点成亮星 -->
-              <polyline :points="skyCell.rail" class="sky-rail" :class="{ dim: !skyCell.stars.length }" />
+              <polyline
+                v-for="(r, i) in skyCell.rails"
+                :key="'rail' + i"
+                :points="r"
+                class="sky-rail"
+                :class="{ dim: !skyCell.stars.length }"
+              />
+              <!-- 骨架主星位：真正星图上那几颗"本来就在那儿"的星，暗但看得见 -->
               <g class="sky-anchors" aria-hidden="true">
-                <circle v-for="(a, i) in skyCell.anchors" :key="'an' + i" :cx="a[0]" :cy="a[1]" r="0.44" />
+                <path v-for="(a, i) in skyCell.anchors" :key="'an' + i" :d="a.d" />
               </g>
 
               <g
@@ -909,10 +947,16 @@
                     animationDelay: `${-s.tw}s`,
                   }"
                 />
-                <circle
-                  :cx="s.x"
-                  :cy="s.y"
-                  :r="s.r"
+                <!-- 亮星给一道十字星芒：这是"星空感"最关键的一笔，
+                     只有圆点的话再亮也像 LED，不像星 -->
+                <path
+                  v-if="s.flare"
+                  :d="s.flare"
+                  class="sky-flare"
+                  :style="{ animationDuration: `${s.fwd}s`, animationDelay: `${-s.tw}s` }"
+                />
+                <path
+                  :d="s.d"
                   class="sky-dot"
                   :style="{
                     '--a': s.alpha,
@@ -1735,27 +1779,86 @@ function syncSkyNarrow() {
   skyNarrow.value = typeof window !== 'undefined' && window.innerWidth <= 480
 }
 
-// 12 个月的守护星座。坐标是 0~100 × 0~66 的归一化锚点，按真实星图的手工轮廓摆的。
+// 12 个月的守护星座。坐标是 0~100 × 0~62 的归一化锚点，按真实星图的连线画的。
+// ★ 每个星座是**多段线**（不是一条折线）：真实的星座几乎都有分叉 ——
+//   天蝎的钳子、射手的壶嘴、金牛的牛角…… 只画一根折线，出来就是"连点成线"，
+//   看着不像星图，像小孩子的折线画。
 const ZODIAC = [
-  { m: 1, name: '摩羯座', sym: '♑', pts: [[16, 42], [30, 26], [46, 18], [60, 22], [72, 32], [66, 46], [52, 52], [36, 48]] },
-  { m: 2, name: '水瓶座', sym: '♒', pts: [[12, 38], [24, 30], [36, 40], [48, 28], [60, 38], [72, 26], [88, 32]] },
-  { m: 3, name: '双鱼座', sym: '♓', pts: [[14, 20], [26, 28], [38, 38], [50, 44], [62, 38], [74, 28], [86, 20]] },
-  { m: 4, name: '白羊座', sym: '♈', pts: [[18, 48], [32, 30], [50, 24], [68, 30], [82, 48]] },
-  { m: 5, name: '金牛座', sym: '♉', pts: [[16, 18], [34, 30], [50, 38], [66, 30], [84, 18]] },
-  { m: 6, name: '双子座', sym: '♊', pts: [[28, 54], [32, 32], [34, 10], [66, 10], [68, 32], [72, 54]] },
-  { m: 7, name: '巨蟹座', sym: '♋', pts: [[34, 50], [50, 36], [50, 18], [66, 50]] },
-  { m: 8, name: '狮子座', sym: '♌', pts: [[22, 12], [36, 18], [48, 26], [56, 38], [48, 50], [34, 52], [24, 42]] },
-  { m: 9, name: '处女座', sym: '♍', pts: [[26, 14], [32, 32], [42, 46], [50, 56], [56, 42], [66, 30], [74, 18]] },
-  // 天秤：一条近乎水平的横梁，两边各垂下一个秤盘。
-  // 中间那几个点几乎重合，是为了让线"回笔"到中心再挂另一侧的盘。
-  {
-    m: 10,
-    name: '天秤座',
-    sym: '♎',
-    pts: [[18, 30], [34, 27], [50, 26], [66, 27], [82, 30], [71, 45], [58, 35], [50, 27], [42, 35], [29, 45]],
-  },
-  { m: 11, name: '天蝎座', sym: '♏', pts: [[16, 18], [28, 28], [40, 36], [52, 38], [64, 32], [72, 40], [76, 54]] },
-  { m: 12, name: '射手座', sym: '♐', pts: [[22, 46], [34, 34], [48, 30], [60, 36], [56, 50], [40, 52], [34, 34], [78, 22]] },
+  // 摩羯：风筝形身体 + 右侧垂下的尾巴
+  { m: 1, name: '摩羯座', sym: '♑', lines: [
+    [[14, 36], [24, 30], [34, 26], [44, 24], [54, 28], [50, 38], [40, 44], [30, 46], [24, 40], [20, 34]],
+    [[54, 28], [62, 20], [70, 18]],
+  ] },
+  // 水瓶：起伏的水波纹 + 右下的小壶
+  { m: 2, name: '水瓶座', sym: '♒', lines: [
+    [[10, 34], [20, 30], [30, 36], [40, 30], [50, 36]],
+    [[50, 36], [60, 30], [68, 36], [68, 44], [60, 46], [52, 44]],
+    [[40, 30], [44, 20], [34, 16]],
+  ] },
+  // 双鱼：一条长链从左上斜下，末端收成一个 V（两条鱼被绳系在一起）
+  { m: 3, name: '双鱼座', sym: '♓', lines: [
+    [[8, 24], [18, 32], [30, 38], [42, 44], [52, 50]],
+    [[52, 50], [62, 44], [70, 48], [78, 54], [86, 52]],
+    [[78, 54], [72, 58], [64, 56]],
+    [[18, 32], [14, 22], [20, 16]],
+  ] },
+  // 白羊：弯钩形的头 + 一个下垂的小三角
+  { m: 4, name: '白羊座', sym: '♈', lines: [
+    [[14, 26], [24, 22], [34, 18], [44, 20], [52, 26]],
+    [[24, 22], [22, 32], [30, 38], [40, 36], [44, 30]],
+    [[34, 18], [36, 28], [44, 20]],
+  ] },
+  // 金牛：V 形牛角 + 向右甩的尾巴
+  { m: 5, name: '金牛座', sym: '♉', lines: [
+    [[28, 46], [32, 34], [40, 22], [46, 18]],
+    [[46, 18], [54, 24], [58, 34], [56, 44]],
+    [[56, 44], [64, 48], [74, 44], [84, 36]],
+  ] },
+  // 双子：两根并行的身子 + 顶上的两颗头
+  { m: 6, name: '双子座', sym: '♊', lines: [
+    [[26, 52], [30, 42], [30, 30], [34, 18]],
+    [[34, 18], [42, 14], [46, 22]],
+    [[46, 22], [46, 34], [50, 44], [48, 54]],
+    [[46, 34], [54, 30]],
+  ] },
+  // 巨蟹：一根脊 + 下摆的倒 V
+  { m: 7, name: '巨蟹座', sym: '♋', lines: [
+    [[30, 16], [34, 26], [40, 34], [46, 42]],
+    [[46, 42], [54, 46], [62, 42]],
+    [[34, 26], [26, 30], [22, 38]],
+  ] },
+  // 狮子：镰刀形的头 + 三角身子
+  { m: 8, name: '狮子座', sym: '♌', lines: [
+    [[18, 14], [26, 22], [30, 32], [28, 42], [22, 38], [18, 28]],
+    [[30, 32], [40, 30], [50, 36], [50, 48], [40, 52], [30, 42]],
+  ] },
+  // 处女：一个大 Y，下面再挑出一只手
+  { m: 9, name: '处女座', sym: '♍', lines: [
+    [[20, 16], [28, 26], [38, 34], [46, 40]],
+    [[46, 40], [56, 32], [64, 22], [70, 14]],
+    [[46, 40], [50, 50], [58, 56]],
+  ] },
+  // 天秤：横梁 + 两侧垂下的秤盘
+  { m: 10, name: '天秤座', sym: '♎', lines: [
+    [[16, 34], [28, 28], [40, 26], [52, 28], [64, 32]],
+    [[40, 26], [46, 36], [54, 40], [62, 34]],
+    [[28, 28], [24, 38], [30, 44]],
+  ] },
+  // 天蝎：长脊 + 上翘的毒钩 + 一只钳子
+  { m: 11, name: '天蝎座', sym: '♏', lines: [
+    [[16, 22], [24, 28], [34, 34], [44, 38], [52, 36]],
+    [[52, 36], [58, 42], [56, 50], [62, 56], [72, 54]],
+    [[24, 28], [22, 18], [28, 14]],
+    [[44, 38], [46, 46]],
+  ] },
+  // 射手：茶壶身 + 壶盖 + 壶嘴
+  { m: 12, name: '射手座', sym: '♐', lines: [
+    [[24, 34], [34, 30], [44, 32]],
+    [[44, 32], [50, 40], [46, 48], [34, 48], [24, 40], [24, 34]],
+    [[34, 30], [32, 20], [42, 16], [50, 24], [44, 32]],
+    [[50, 40], [60, 44]],
+    [[52, 26], [66, 20]],
+  ] },
 ]
 
 function yearOf(ts) {
@@ -1765,33 +1868,49 @@ function yearOf(ts) {
 // 每个星座按自己的外接矩形缩放到 8~92 × 6~56：
 // 天秤很扁、双子很方，不归一化的话前者缩在中间一小坨，后者顶天立地，
 // 翻页时大小忽大忽小。取景之后每一页都撑满画布，看起来才是一套的。
-function fitZodiac(pts) {
-  const xs = pts.map((p) => p[0])
-  const ys = pts.map((p) => p[1])
+// 多段线一起取景：外接矩形按"所有段的点"算，再逐段映射。
+function fitZodiac(lines) {
+  const all = lines.flat()
+  const xs = all.map((p) => p[0])
+  const ys = all.map((p) => p[1])
   const minX = Math.min(...xs)
   const maxX = Math.max(...xs)
   const minY = Math.min(...ys)
   const maxY = Math.max(...ys)
   const w = maxX - minX || 1
   const h = maxY - minY || 1
-  const s = Math.min(84 / w, 50 / h)
+  // ★ 不撑满：撑满 84×50 的话星座会顶到边缘，整页像一张线稿，
+  //   留白才是星空。折中到 66×44，居中，四周都有星星的位置。
+  const s = Math.min(66 / w, 44 / h)
   const ox = 8 + (84 - w * s) / 2
   const oy = 6 + (50 - h * s) / 2
-  return pts.map((p) => [
-    +(ox + (p[0] - minX) * s).toFixed(2),
-    +(oy + (p[1] - minY) * s).toFixed(2),
-  ])
+  const map = ([x, y]) => [+(ox + (x - minX) * s).toFixed(2), +(oy + (y - minY) * s).toFixed(2)]
+  return lines.map((l) => l.map(map))
 }
-const ZODIAC_FIT = ZODIAC.map((z) => ({ ...z, pts: fitZodiac(z.pts) }))
+const ZODIAC_FIT = ZODIAC.map((z) => ({ ...z, lines: fitZodiac(z.lines) }))
 
 // 背景星尘：纯装饰、不参与点击、也不跟数据走 —— 真实夜空本来就有暗星。
 // 固定随机，每次打开位置一样；做得很暗，一眼能分清"这是底噪，不是我的记忆"。
-const skyDust = Array.from({ length: 56 }, (_, i) => ({
-  x: +(5 + skyRand(i + 3, 31) * 90).toFixed(1),
-  y: +(4 + skyRand(i + 5, 37) * 54).toFixed(1),
-  r: +(0.1 + skyRand(i + 7, 41) * 0.2).toFixed(2),
-  o: +(0.1 + skyRand(i + 11, 43) * 0.26).toFixed(2),
-}))
+// ★ 星空够不够"空"，一半靠这里的密度：56 颗太稀，看着像深色背景贴了几个点。
+//   现在 130 颗，其中 1/3 会自己闪（周期/相位各自错开），才会"活"。
+const skyDust = Array.from({ length: 130 }, (_, i) => {
+  const x = +(3 + skyRand(i + 3, 31) * 94).toFixed(1)
+  const y = +(2 + skyRand(i + 5, 37) * 58).toFixed(1)
+  // 每 7 颗抽一颗当"亮尘"：画成带芒的小星，不是圆点。
+  // 背景如果全是同样大小的点，看起来是噪点；有亮有暗才像深空。
+  const big = i % 7 === 0
+  const r = big ? +(0.3 + skyRand(i + 7, 41) * 0.22).toFixed(2) : +(0.07 + skyRand(i + 7, 41) * 0.17).toFixed(2)
+  return {
+    x,
+    y,
+    r,
+    o: +(big ? 0.4 + skyRand(i + 11, 43) * 0.3 : 0.1 + skyRand(i + 11, 43) * 0.26).toFixed(2),
+    d: big ? starPath(x, y, r, 0.2) : '',
+    tw: i % 3 === 0 || big,
+    dur: +(3.2 + skyRand(i + 13, 47) * 5.8).toFixed(1),
+    delay: +(-skyRand(i + 17, 51) * 9).toFixed(1),
+  }
+})
 
 // 少量浮尘：比暗星再亮一点点、会慢慢往上飘（纯氛围，不跟数据走）。
 // 只做 9 颗 —— 再多就变成"下雪"，抢星点的注意力。
@@ -1844,42 +1963,58 @@ function skyRand(seed, salt) {
 // 把 count 颗星铺在星座骨架上。真实星座不是一根均匀的珠链，而是
 //   「几颗亮星站在锚点上 + 周围散着一团小星」—— 所以先占锚点，多出来的
 //   六成聚到某个锚点附近形成星团，四成沿连线散开。条数越多，团越厚。
-function spreadOnPath(pts, count, seed) {
+// ★ 骨架是多段线：把所有段首尾相接折成一条"总路径"来算弧长，
+//   段与段之间不画线（那是真实星座的分叉），但星可以落在任意一段上。
+function spreadOnPath(lines, count, seed) {
   if (!count) return []
   const segs = []
+  const anchorD = []
   let total = 0
-  for (let i = 1; i < pts.length; i++) {
-    const dx = pts[i][0] - pts[i - 1][0]
-    const dy = pts[i][1] - pts[i - 1][1]
-    const len = Math.hypot(dx, dy) || 0.001
-    segs.push({ a: pts[i - 1], b: pts[i], dx, dy, len, at: total })
-    total += len
-  }
-  const at = (d) => {
-    const s = segs.find((g) => d <= g.at + g.len) || segs[segs.length - 1]
-    const k = Math.min(1, Math.max(0, (d - s.at) / s.len))
-    return {
-      x: s.a[0] + (s.b[0] - s.a[0]) * k,
-      y: s.a[1] + (s.b[1] - s.a[1]) * k,
-      nx: -s.dy / s.len,
-      ny: s.dx / s.len,
+  for (const line of lines) {
+    for (let i = 0; i < line.length; i++) {
+      anchorD.push(total)
+      if (i === 0) continue
+      const a = line[i - 1]
+      const b = line[i]
+      const dx = b[0] - a[0]
+      const dy = b[1] - a[1]
+      const len = Math.hypot(dx, dy) || 0.001
+      segs.push({ a, b, dx, dy, len, at: total })
+      total += len
     }
   }
-  const anchorD = [0]
-  for (const s of segs) anchorD.push(s.at + s.len)
+  if (!segs.length) return []
+  const at = (d) => {
+    let lo = 0
+    let hi = segs.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (segs[mid].at <= d) lo = mid
+      else hi = mid - 1
+    }
+    const g = segs[lo]
+    const k = Math.min(1, Math.max(0, (d - g.at) / g.len))
+    return {
+      x: g.a[0] + (g.b[0] - g.a[0]) * k,
+      y: g.a[1] + (g.b[1] - g.a[1]) * k,
+      nx: -g.dy / g.len,
+      ny: g.dx / g.len,
+    }
+  }
 
   const out = []
-  const base = Math.min(count, pts.length)
+  const anchors = anchorD.map((d) => at(d))
+  const base = Math.min(count, anchors.length)
   for (let i = 0; i < base; i++) {
-    const idx = base === 1 ? 0 : Math.round((i * (pts.length - 1)) / (base - 1))
-    out.push({ x: pts[idx][0], y: pts[idx][1], major: true })
+    // 亮星沿"锚点顺序"均匀挑：星座有 6 颗锚点、写了 3 条 → 挑首、中、尾
+    const idx = base === 1 ? 0 : Math.round((i * (anchors.length - 1)) / (base - 1))
+    out.push({ x: anchors[idx].x, y: anchors[idx].y, major: true })
   }
   for (let i = out.length; i < count; i++) {
     let d
     if (skyRand(seed + i, 11) < 0.62) {
-      // 聚团：落在某个锚点前后一小段
       const ai = Math.floor(skyRand(seed + i, 13) * anchorD.length)
-      d = anchorD[ai] + (skyRand(seed + i, 17) - 0.5) * total * 0.14
+      d = anchorD[ai] + (skyRand(seed + i, 17) - 0.5) * total * 0.1
     } else {
       d = skyRand(seed + i, 19) * total
     }
@@ -1891,15 +2026,31 @@ function spreadOnPath(pts, count, seed) {
   return out
 }
 
+// 星点是四角星（sparkle），不是圆点：圆点再亮也像 LED，星形才有"星"的样子。
+//   k 是腰部收缩比，越小越尖；亮星饱满一点（0.3），散星细长一点（0.24）。
+function starPath(x, y, r, k = 0.26) {
+  const w = r * k
+  return (
+    `M${x},${y - r}L${x + w},${y - w}L${x + r},${y}L${x + w},${y + w}` +
+    `L${x},${y + r}L${x - w},${y + w}L${x - r},${y}L${x - w},${y - w}Z`
+  )
+}
+// 十字星芒：只有站在锚点上的亮星才给，长度约 3 倍半径
+function flarePath(x, y, r) {
+  const R = r * 3.4
+  return `M${(x - R).toFixed(2)},${y}L${(x + R).toFixed(2)},${y}M${x},${(y - R).toFixed(2)}L${x},${(y + R).toFixed(2)}`
+}
+
 const skyMonths = computed(() => {
   const cells = ZODIAC_FIT.map((z) => ({
     m: z.m,
     name: z.name,
     sym: z.sym,
-    rail: z.pts.map((p) => `${p[0]},${p[1]}`).join(' '),
+    rails: z.lines.map((l) => l.map((p) => `${p[0]},${p[1]}`).join(' ')),
     // 骨架锚点：轮廓上本来那几颗"主星"的位置，画成极暗的小点 ——
     // 一眼能看出星座是"先画好的"，用户写的才是后点上去的亮星
-    anchors: z.pts,
+    // 骨架主星位画成小星（不是圆点）：空月份也该看得出"星座是由星星连起来的"
+    anchors: z.lines.flat().map(([x, y]) => ({ x, y, d: starPath(x, y, 0.32, 0.22) })),
     stars: [],
   }))
   const list = store.entries.filter((e) => yearOf(e.created_at) === skyYear.value)
@@ -1922,7 +2073,7 @@ const skyMonths = computed(() => {
   for (const cell of cells) {
     // 同一月的星按写作时间排：第一条在轮廓起点，最后一条在终点，时间线沿着星座走
     cell.stars.sort((a, b) => (a.entry.created_at || 0) - (b.entry.created_at || 0))
-    const pos = spreadOnPath(ZODIAC_FIT[cell.m - 1].pts, cell.stars.length, cell.m * 131)
+    const pos = spreadOnPath(ZODIAC_FIT[cell.m - 1].lines, cell.stars.length, cell.m * 131)
     cell.stars.forEach((s, i) => {
       const p = pos[i]
       s.x = +p.x.toFixed(2)
@@ -1932,6 +2083,9 @@ const skyMonths = computed(() => {
       const base = p.major ? 0.74 : 0.4
       const grow = p.major ? 0.5 : 0.32
       s.r = +(base + Math.min(grow, s.len / (p.major ? 700 : 900))).toFixed(2)
+      s.d = starPath(s.x, s.y, s.r, p.major ? 0.3 : 0.24)
+      s.flare = p.major ? flarePath(s.x, s.y, s.r) : ''
+      s.fwd = +(3.2 + skyRand((Number(s.id) || 1) + 13, 97) * 3.4).toFixed(2)
       // 闪烁节奏逐颗错开：同一页里没有两颗星在同一个呼吸上
       s.tw = +(skyRand((Number(s.id) || 1) + 7, 83) * 3.6).toFixed(2)
       s.twd = +(2.4 + skyRand((Number(s.id) || 1) + 9, 89) * 2.8).toFixed(2)
@@ -4856,9 +5010,56 @@ async function doRemove() {
 }
 .sky-mist {
   pointer-events: none;
+  animation: skyMistBreath 21s ease-in-out infinite;
+}
+/* 银河带：缓慢横漂 + 明暗呼吸。幅度很小，但整片背景因此一直在动 */
+.sky-galaxy {
+  animation: skyGalaxyDrift 38s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes skyGalaxyDrift {
+  0% {
+    transform: translate(-2.4px, 1.4px);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(2.4px, -1.4px);
+    opacity: 1;
+  }
+}
+@keyframes skyMistBreath {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
 }
 .sky-dust circle {
   fill: #cfc0ff;
+}
+/* 亮尘：带芒的小星，撑起"深空里有亮星"的层次 */
+.dust-star {
+  fill: #f3e9ff;
+  filter: drop-shadow(0 0 0.9px rgba(226, 208, 255, 0.9));
+}
+/* 三分之一的暗星自己会眨：原来的背景是一张死图，加了这层才像夜空 */
+/* ★ 选择器要写 .sky-dust .tw，不能写 .sky-dust circle.tw ——
+   亮尘是 <path>，只写 circle 的话它们永远不闪（实测 swing=0） */
+.sky-dust .tw {
+  animation-name: skyDustTwinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+@keyframes skyDustTwinkle {
+  0%,
+  100% {
+    opacity: var(--o);
+  }
+  48% {
+    opacity: calc(var(--o) * 3.2);
+  }
 }
 /* 浮尘：慢慢往上飘，到顶时已经淡成 0，回位看不见 */
 .sky-particles circle {
@@ -4887,21 +5088,49 @@ async function doRemove() {
    不是折线图；空月份靠 .dim 退到几乎看不见，但形状仍在那儿。 */
 .sky-rail {
   fill: none;
-  stroke: rgba(255, 226, 170, 0.26);
-  stroke-dasharray: 1.2 1.5;
-  stroke-width: 0.28;
+  stroke: rgba(255, 232, 186, 0.36);
+  stroke-dasharray: 0.62 0.72;
   stroke-linejoin: round;
   stroke-linecap: round;
+  /* 虚线缓慢游走：骨架是"先画好的"，但不该是一张死线稿 */
+  animation: skyRailFlow 11s linear infinite;
+}
+@keyframes skyRailFlow {
+  to {
+    stroke-dashoffset: -4.02;
+  }
 }
 /* 空月份：轮廓退暗，但不像原来那样几乎看不见 —— 用户要的是
    "星座先画在那儿，写一条就点亮一颗"，骨架得看得见 */
 .sky-rail.dim {
-  opacity: 0.55;
+  opacity: 0.82;
 }
 /* 轮廓锚点：星座本来就有的那几个主星位，暗到只是骨架上的小记号 */
-.sky-anchors circle {
-  fill: #ffdca0;
-  opacity: 0.15;
+.sky-anchors path {
+  fill: #ffe1b0;
+  opacity: 0.5;
+}
+/* 亮星的十字星芒：呼吸着亮，和星点错开节奏 */
+.sky-flare {
+  stroke: rgba(255, 243, 216, 0.62);
+  stroke-width: 0.1;
+  stroke-linecap: round;
+  pointer-events: none;
+  animation-name: skyFlare;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+@keyframes skyFlare {
+  0%,
+  100% {
+    opacity: 0.18;
+  }
+  46% {
+    opacity: 0.85;
+  }
+  74% {
+    opacity: 0.34;
+  }
 }
 /* 流星：拖尾透明、头亮，斜着划过；周期各自错开，看起来才是随机的。
    压在最底层 + 峰值只有 0.55 —— 它是背景，不能比记忆星点还抢眼。 */
@@ -5032,13 +5261,44 @@ html[data-motion='low'] .sky-svg .sky-meteor {
   animation-duration: 22s !important;
   animation-iteration-count: infinite !important;
 }
+/* 星芒是"这颗星活着"的信息，不是装饰，低动效档放慢但不关 */
+html[data-motion='low'] .sky-svg .sky-flare {
+  animation-duration: 8s !important;
+  animation-iteration-count: infinite !important;
+}
+/* ★ 星座页整块是"沉浸星空"：背景星尘/银河/骨架线在低动效档也保留，
+   只是放到很慢 —— 否则用户选了"低"，这一页就变成一张静止的截图，
+   而他要的恰恰是"星空的感觉"。 */
+html[data-motion='low'] .sky-svg .sky-dust .tw,
+html[data-motion='low'] .sky-svg .dust-star {
+  animation-duration: 10s !important;
+  animation-iteration-count: infinite !important;
+}
+html[data-motion='low'] .sky-svg .sky-rail {
+  animation-duration: 30s !important;
+  animation-iteration-count: infinite !important;
+}
+html[data-motion='low'] .sky-svg .sky-galaxy {
+  animation-duration: 120s !important;
+  animation-iteration-count: infinite !important;
+}
+html[data-motion='low'] .sky-svg .sky-mist {
+  animation-duration: 48s !important;
+  animation-iteration-count: infinite !important;
+}
 /* 系统开了"减少动态效果"就全部停下来（无障碍，也省电）。
    选择器故意写成跟上面 low 档同样的权重，靠顺序压在它后面。 */
 @media (prefers-reduced-motion: reduce) {
   html .sky-svg .sky-dot,
   html .sky-svg .sky-halo,
+  html .sky-svg .sky-flare,
   html .sky-svg .sky-particles circle,
-  html .sky-svg .sky-meteor {
+  html .sky-svg .sky-meteor,
+  html .sky-svg .sky-rail,
+  html .sky-svg .sky-dust .tw,
+  html .sky-svg .dust-star,
+  html .sky-svg .sky-galaxy,
+  html .sky-svg .sky-mist {
     animation: none !important;
   }
   html .sky-svg .sky-meteor {
