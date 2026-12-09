@@ -941,7 +941,7 @@
                   :cy="s.y"
                   class="sky-halo"
                   :style="{
-                    r: +(s.r * 2.6).toFixed(2),
+                    r: +(s.r * 2.2).toFixed(2),
                     '--a': s.alpha,
                     animationDuration: `${s.twd}s`,
                     animationDelay: `${-s.tw}s`,
@@ -1871,7 +1871,7 @@ function yearOf(ts) {
 // 天秤很扁、双子很方，不归一化的话前者缩在中间一小坨，后者顶天立地，
 // 翻页时大小忽大忽小。取景之后每一页都撑满画布，看起来才是一套的。
 // 多段线一起取景：外接矩形按"所有段的点"算，再逐段映射。
-function fitZodiac(lines) {
+function fitZodiac(lines, maxW = 50, maxH = 36) {
   const all = lines.flat()
   const xs = all.map((p) => p[0])
   const ys = all.map((p) => p[1])
@@ -1884,13 +1884,19 @@ function fitZodiac(lines) {
   // ★ 不撑满：撑满 84×50 的话星座会顶到边缘，整页像一张线稿，
   //   留白才是星空。现在收到 50×36，星座只占画布一半多一点，
   //   四周全是星星 —— 这一条比任何动效都更决定"像不像星图"。
-  const s = Math.min(50 / w, 36 / h)
+  const s = Math.min(maxW / w, maxH / h)
   const ox = 8 + (84 - w * s) / 2
   const oy = 6 + (50 - h * s) / 2
   const map = ([x, y]) => [+(ox + (x - minX) * s).toFixed(2), +(oy + (y - minY) * s).toFixed(2)]
   return lines.map((l) => l.map(map))
 }
-const ZODIAC_FIT = ZODIAC.map((z) => ({ ...z, lines: fitZodiac(z.lines) }))
+// 手机屏只有 366 宽：同样按 50×36 收着画，星座会小到看不清，所以手机上放大到 68×48
+const ZODIAC_FIT = computed(() =>
+  ZODIAC.map((z) => ({
+    ...z,
+    lines: skyNarrow.value ? fitZodiac(z.lines, 68, 48) : fitZodiac(z.lines, 50, 36),
+  })),
+)
 
 // 背景星尘：纯装饰、不参与点击、也不跟数据走 —— 真实夜空本来就有暗星。
 // 固定随机，每次打开位置一样；做得很暗，一眼能分清"这是底噪，不是我的记忆"。
@@ -2045,7 +2051,7 @@ function flarePath(x, y, r) {
 }
 
 const skyMonths = computed(() => {
-  const cells = ZODIAC_FIT.map((z) => ({
+  const cells = ZODIAC_FIT.value.map((z) => ({
     m: z.m,
     name: z.name,
     sym: z.sym,
@@ -2076,7 +2082,7 @@ const skyMonths = computed(() => {
   for (const cell of cells) {
     // 同一月的星按写作时间排：第一条在轮廓起点，最后一条在终点，时间线沿着星座走
     cell.stars.sort((a, b) => (a.entry.created_at || 0) - (b.entry.created_at || 0))
-    const pos = spreadOnPath(ZODIAC_FIT[cell.m - 1].lines, cell.stars.length, cell.m * 131)
+    const pos = spreadOnPath(ZODIAC_FIT.value[cell.m - 1].lines, cell.stars.length, cell.m * 131)
     cell.stars.forEach((s, i) => {
       const p = pos[i]
       s.x = +p.x.toFixed(2)
@@ -5091,7 +5097,8 @@ async function doRemove() {
    不是折线图；空月份靠 .dim 退到几乎看不见，但形状仍在那儿。 */
 .sky-rail {
   fill: none;
-  stroke: rgba(238, 242, 255, 0.3);
+  stroke: rgba(244, 247, 255, 0.52);
+  stroke-width: 0.06;
   stroke-dasharray: 0.34 0.16;
   stroke-linejoin: round;
   stroke-linecap: round;
@@ -7698,6 +7705,22 @@ html[data-motion='low'] .sky-svg .sky-mist {
   .otd-acts {
     width: 100%;
     justify-content: flex-end;
+  }
+
+  /* ★ 手机上的关键一条：SVG 必须按 viewBox 比例定高（100:62），
+     否则 flex:1 会把容器撑到剩余高度，星座按宽度等比缩完只占中间一小条，
+     上下一大片空 —— 看着就是"星座小得看不清"，标签也全挤在一起。 */
+  .sky-svg {
+    flex: none;
+    height: auto;
+    min-height: 0;
+    aspect-ratio: 100 / 62;
+  }
+
+  /* ★ 星座线宽是按用户单位画的（0.06 ≈ 桌面 0.5px）。手机画布只有 366 宽，
+     1 单位 ≈ 3.7px，同一条线会细到看不见 —— 手机单独加粗。 */
+  .sky-rail {
+    stroke-width: 0.15;
   }
 
   /* 记忆星座：手机上是底部抽屉，一个月一页，12 个月用一行圆点翻。
