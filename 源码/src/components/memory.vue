@@ -941,7 +941,7 @@
                   :cy="s.y"
                   class="sky-halo"
                   :style="{
-                    r: +(s.r * 3.1).toFixed(2),
+                    r: +(s.r * 2.6).toFixed(2),
                     '--a': s.alpha,
                     animationDuration: `${s.twd}s`,
                     animationDelay: `${-s.tw}s`,
@@ -1786,14 +1786,14 @@ function syncSkyNarrow() {
 const ZODIAC = [
   // 摩羯：风筝形身体 + 右侧垂下的尾巴
   { m: 1, name: '摩羯座', sym: '♑', lines: [
-    [[14, 36], [24, 30], [34, 26], [44, 24], [54, 28], [50, 38], [40, 44], [30, 46], [24, 40], [20, 34]],
-    [[54, 28], [62, 20], [70, 18]],
+    [[16, 40], [30, 34], [24, 21], [16, 40]],
+    [[28, 34], [40, 26], [52, 20], [62, 24], [70, 34], [66, 42]],
   ] },
   // 水瓶：起伏的水波纹 + 右下的小壶
   { m: 2, name: '水瓶座', sym: '♒', lines: [
-    [[10, 34], [20, 30], [30, 36], [40, 30], [50, 36]],
-    [[50, 36], [60, 30], [68, 36], [68, 44], [60, 46], [52, 44]],
-    [[40, 30], [44, 20], [34, 16]],
+    [[10, 24], [20, 30], [28, 24], [38, 30], [46, 24]],
+    [[20, 30], [17, 40], [24, 45]],
+    [[44, 28], [54, 36], [62, 32], [63, 44], [54, 46], [46, 41], [44, 28]],
   ] },
   // 双鱼：一条长链从左上斜下，末端收成一个 V（两条鱼被绳系在一起）
   { m: 3, name: '双鱼座', sym: '♓', lines: [
@@ -1804,9 +1804,9 @@ const ZODIAC = [
   ] },
   // 白羊：弯钩形的头 + 一个下垂的小三角
   { m: 4, name: '白羊座', sym: '♈', lines: [
-    [[14, 26], [24, 22], [34, 18], [44, 20], [52, 26]],
-    [[24, 22], [22, 32], [30, 38], [40, 36], [44, 30]],
-    [[34, 18], [36, 28], [44, 20]],
+    [[12, 32], [19, 26], [27, 21], [36, 19], [43, 23]],
+    [[27, 21], [25, 31], [31, 36], [39, 34], [43, 28]],
+    [[43, 23], [50, 28], [56, 35]],
   ] },
   // 金牛：V 形牛角 + 向右甩的尾巴
   { m: 5, name: '金牛座', sym: '♉', lines: [
@@ -1816,10 +1816,12 @@ const ZODIAC = [
   ] },
   // 双子：两根并行的身子 + 顶上的两颗头
   { m: 6, name: '双子座', sym: '♊', lines: [
-    [[26, 52], [30, 42], [30, 30], [34, 18]],
-    [[34, 18], [42, 14], [46, 22]],
-    [[46, 22], [46, 34], [50, 44], [48, 54]],
-    [[46, 34], [54, 30]],
+    [[24, 54], [27, 42], [28, 30], [32, 18]],
+    [[32, 18], [27, 12]],
+    [[32, 18], [40, 16], [43, 24]],
+    [[43, 24], [47, 32], [50, 42], [49, 54]],
+    [[43, 24], [52, 26]],
+    [[40, 16], [48, 12], [50, 20]],
   ] },
   // 巨蟹：一根脊 + 下摆的倒 V
   { m: 7, name: '巨蟹座', sym: '♋', lines: [
@@ -1880,8 +1882,9 @@ function fitZodiac(lines) {
   const w = maxX - minX || 1
   const h = maxY - minY || 1
   // ★ 不撑满：撑满 84×50 的话星座会顶到边缘，整页像一张线稿，
-  //   留白才是星空。折中到 66×44，居中，四周都有星星的位置。
-  const s = Math.min(66 / w, 44 / h)
+  //   留白才是星空。现在收到 50×36，星座只占画布一半多一点，
+  //   四周全是星星 —— 这一条比任何动效都更决定"像不像星图"。
+  const s = Math.min(50 / w, 36 / h)
   const ox = 8 + (84 - w * s) / 2
   const oy = 6 + (50 - h * s) / 2
   const map = ([x, y]) => [+(ox + (x - minX) * s).toFixed(2), +(oy + (y - minY) * s).toFixed(2)]
@@ -1893,18 +1896,18 @@ const ZODIAC_FIT = ZODIAC.map((z) => ({ ...z, lines: fitZodiac(z.lines) }))
 // 固定随机，每次打开位置一样；做得很暗，一眼能分清"这是底噪，不是我的记忆"。
 // ★ 星空够不够"空"，一半靠这里的密度：56 颗太稀，看着像深色背景贴了几个点。
 //   现在 130 颗，其中 1/3 会自己闪（周期/相位各自错开），才会"活"。
-const skyDust = Array.from({ length: 130 }, (_, i) => {
+const skyDust = Array.from({ length: 240 }, (_, i) => {
   const x = +(3 + skyRand(i + 3, 31) * 94).toFixed(1)
   const y = +(2 + skyRand(i + 5, 37) * 58).toFixed(1)
   // 每 7 颗抽一颗当"亮尘"：画成带芒的小星，不是圆点。
   // 背景如果全是同样大小的点，看起来是噪点；有亮有暗才像深空。
-  const big = i % 7 === 0
+  const big = i % 5 === 0
   const r = big ? +(0.3 + skyRand(i + 7, 41) * 0.22).toFixed(2) : +(0.07 + skyRand(i + 7, 41) * 0.17).toFixed(2)
   return {
     x,
     y,
     r,
-    o: +(big ? 0.4 + skyRand(i + 11, 43) * 0.3 : 0.1 + skyRand(i + 11, 43) * 0.26).toFixed(2),
+    o: +(big ? 0.5 + skyRand(i + 11, 43) * 0.34 : 0.1 + skyRand(i + 11, 43) * 0.26).toFixed(2),
     d: big ? starPath(x, y, r, 0.2) : '',
     tw: i % 3 === 0 || big,
     dur: +(3.2 + skyRand(i + 13, 47) * 5.8).toFixed(1),
@@ -2037,7 +2040,7 @@ function starPath(x, y, r, k = 0.26) {
 }
 // 十字星芒：只有站在锚点上的亮星才给，长度约 3 倍半径
 function flarePath(x, y, r) {
-  const R = r * 3.4
+  const R = r * 2.9
   return `M${(x - R).toFixed(2)},${y}L${(x + R).toFixed(2)},${y}M${x},${(y - R).toFixed(2)}L${x},${(y + R).toFixed(2)}`
 }
 
@@ -5088,8 +5091,8 @@ async function doRemove() {
    不是折线图；空月份靠 .dim 退到几乎看不见，但形状仍在那儿。 */
 .sky-rail {
   fill: none;
-  stroke: rgba(255, 232, 186, 0.36);
-  stroke-dasharray: 0.62 0.72;
+  stroke: rgba(238, 242, 255, 0.3);
+  stroke-dasharray: 0.34 0.16;
   stroke-linejoin: round;
   stroke-linecap: round;
   /* 虚线缓慢游走：骨架是"先画好的"，但不该是一张死线稿 */
@@ -5097,7 +5100,7 @@ async function doRemove() {
 }
 @keyframes skyRailFlow {
   to {
-    stroke-dashoffset: -4.02;
+    stroke-dashoffset: -1.5;
   }
 }
 /* 空月份：轮廓退暗，但不像原来那样几乎看不见 —— 用户要的是
@@ -5107,13 +5110,13 @@ async function doRemove() {
 }
 /* 轮廓锚点：星座本来就有的那几个主星位，暗到只是骨架上的小记号 */
 .sky-anchors path {
-  fill: #ffe1b0;
-  opacity: 0.5;
+  fill: #f2f4ff;
+  opacity: 0.78;
 }
 /* 亮星的十字星芒：呼吸着亮，和星点错开节奏 */
 .sky-flare {
-  stroke: rgba(255, 243, 216, 0.62);
-  stroke-width: 0.1;
+  stroke: rgba(255, 250, 236, 0.6);
+  stroke-width: 0.075;
   stroke-linecap: round;
   pointer-events: none;
   animation-name: skyFlare;
@@ -5180,17 +5183,17 @@ async function doRemove() {
 }
 .sky-halo {
   fill: url(#skyGlow);
-  opacity: calc(var(--a) * 0.5);
+  opacity: calc(var(--a) * 0.42);
   animation-name: skyBreath;
   animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
   pointer-events: none;
 }
 .sky-dot {
-  fill: #ffedc2;
+  fill: #fff6e4;
   opacity: var(--a);
   /* 星星是"亮"的：实心暖白 + 一圈琥珀光，深底上才不像贴纸 */
-  filter: drop-shadow(0 0 1.4px rgba(255, 220, 150, 0.95));
+  filter: drop-shadow(0 0 1.1px rgba(255, 232, 178, 0.95));
   animation-name: skyTwinkle;
   animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
@@ -5309,11 +5312,11 @@ html[data-motion='low'] .sky-svg .sky-mist {
   position: absolute;
   left: 0;
   right: 0;
-  top: 54%;
+  top: 72%;
   margin: 0;
   text-align: center;
   font-size: 12.5px;
-  color: rgba(232, 226, 250, 0.58);
+  color: rgba(236, 232, 255, 0.72);
   /* 空月的星座骨架是亮着的，提示文字压上去要有底，不然糊在一起 */
   text-shadow: 0 1px 7px rgba(20, 14, 34, 0.95), 0 0 3px rgba(20, 14, 34, 0.9);
   pointer-events: none;
