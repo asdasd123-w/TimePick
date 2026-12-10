@@ -356,9 +356,17 @@ const WEEKLY_WINDOW_MS = 7 * 86400000
 // 少于 5 条没有"一周"的感觉，硬凑一段反而假
 const WEEKLY_MIN_ITEMS = 5
 // 交给模型的条数上限（一周写 20 条以上的人不少，全塞进去既贵又稀释重点）
-const WEEKLY_MAX_DOCS = 20
+// 单月视图下这一窗是"整月"，所以给到 28 条，别把月初那几条悄悄切掉
+const WEEKLY_MAX_DOCS = 28
 // 回顾缓存：同一批记忆只生成一次；键里带条数与最新 id，新写一条就自动失效
 const weeklyCache = new Map()
+// 「读这个月」：星空是按月份站的（12 个星座 = 12 个月），用户站在某个月的星图前
+// 最想问的是"这个月我在过什么日子" —— 周回顾只覆盖最近七天，跨不进那个被忘掉的 3 月。
+// 门槛比周回顾低（一个月 3 条就有话说），额度比它多一点（翻旧月份会连着点几次）。
+const AI_DAILY_MONTH_LIMIT = Number(process.env.AI_DAILY_MONTH_LIMIT ?? 12)
+const MONTH_MIN_ITEMS = 3
+const MONTH_MAX_DOCS = 24
+const monthCache = new Map()
 
 // 私信: 单条长度上限 + 按用户每分钟条数上限。
 // 只靠 IP 限流挡不住"登录后换个姿势持续刷"的场景, 因此这里按 uid 再限一层。
@@ -905,8 +913,8 @@ function snippetOf(r) {
   return String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 46)
 }
 
-/** 一周的骨架数据：写了几天、散在几座岛、情绪分布、最值得回看的 3 条 */
-function weeklyStat(rows) {
+/** 一段回忆的骨架数据：写了几天、散在几座岛、情绪分布、最值得回看的 3 条 */
+function weeklyStat(rows, span = 'week') {
   const days = new Set()
   const islands = new Map()
   const moods = new Map()
@@ -927,25 +935,33 @@ function weeklyStat(rows) {
   const first = dateOfRow(rows[0])
   const last = dateOfRow(rows[rows.length - 1])
   const md = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`
+  const rangeLabel = first === last ? md(first) : `${md(first)} – ${md(last)}`
   return {
     days: days.size,
     islands: islands.size,
     moods: [...moods.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([m]) => m),
     topIslandName: topIsland[0],
     topIslandCount: topIsland[1],
-    titleOfRule: first === last ? `${md(first)} 这一天` : `${md(first)} – ${md(last)} 的这一周`,
+    // 单月视图里这是"整月"，不能叫"一周"（11/10–11/17 跨了 8 天，写"这一周"就是骗人）
+    titleOfRule: first === last ? `${md(first)} 这一天` : span === 'month' ? `${rangeLabel} 的这些天` : `${rangeLabel} 的这一周`,
+    rangeLabel,
+    span,
     top,
   }
 }
 
 function weeklyRuleText(rows, stat) {
-  const parts = [`这七天你写下了 ${rows.length} 条记忆，`]
+  const parts = [
+    stat.span === 'month'
+      ? `${stat.rangeLabel} 这些天，你写下了 ${rows.length} 条记忆，`
+      : `这七天你写下了 ${rows.length} 条记忆，`,
+  ]
   parts.push(stat.islands > 1 ? `散在 ${stat.islands} 座小岛上，` : `都在「${stat.topIslandName}」里，`)
   if (stat.topIslandCount > 1 && stat.islands > 1) parts.push(`其中「${stat.topIslandName}」占得最多（${stat.topIslandCount} 条）。`)
   else parts.push('一天一天，都没白过。')
   if (stat.days > 1) parts.push(`中间有 ${stat.days} 天留下了字迹。`)
   if (stat.moods.length) parts.push(`最多的心情是「${stat.moods[0]}」。`)
-  parts.push('点开下面三条，或者往下翻这一周的日记。')
+  parts.push(stat.span === 'month' ? '点开下面三条，或者回星图里挨个看。' : '点开下面三条，或者往下翻这一周的日记。')
   return parts.join('')
 }
 
@@ -2612,33 +2628,54 @@ const handlers = {
     if (!uid) throw err('请先登录')
     if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
     const ts = now()
+    // ★★ 站在某个月的星图上点「回顾」，必须只算这个月。
+    //   原来一律按 created_at 取"最近七天"：站在 11 月的星图上，右侧写着「本月 5 条」，
+    //   弹窗却说「这七天你写了 4 条」—— 那 4 条其实是 12 月刚写的，跟眼前的 5 颗星毫无关系。
+    //   用户只会觉得是 bug（2026-12-10 报的正是这个）。
+    //   口径跟星空一致：按 entry_date 分月，没填日期的老数据回退 created_at。
+    const ym = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(p?.month || '').trim()) ? String(p.month).trim() : ''
+    const rowDate =
+      "COALESCE(NULLIF(trim(i.entry_date), ''), date(i.created_at / 1000, 'unixepoch', 'localtime'))"
+    const cols = `i.id, i.title, i.content, i.entry_date, i.created_at, i.mood, i.type, i.photo_note,
+                s.island_name AS space_name, s.name AS space_raw`
     const from = ts - WEEKLY_WINDOW_MS
     // 未开启的胶囊不进回顾（和检索/问答同一条规矩：提前看到就不叫封存了）
-    const rows = db
-      .prepare(
-        `SELECT i.id, i.title, i.content, i.entry_date, i.created_at, i.mood, i.type, i.photo_note,
-                s.island_name AS space_name, s.name AS space_raw
-           FROM memory_item i JOIN memory_space s ON s.id = i.space_id
-          WHERE s.user_id = ?
-            AND i.created_at >= ? AND i.created_at <= ?
-            AND (i.unlock_at = 0 OR i.unlock_at <= ?)
-          ORDER BY i.created_at ASC`,
-      )
-      .all(uid, from, ts, ts)
+    const unlocked = '(i.unlock_at = 0 OR i.unlock_at <= ?)'
+    const rows = ym
+      ? db
+          .prepare(
+            `SELECT ${cols}
+               FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+              WHERE s.user_id = ? AND substr(${rowDate}, 1, 7) = ? AND ${unlocked}
+              ORDER BY ${rowDate} ASC, i.created_at ASC`,
+          )
+          .all(uid, ym, ts)
+      : db
+          .prepare(
+            `SELECT ${cols}
+               FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+              WHERE s.user_id = ? AND i.created_at >= ? AND i.created_at <= ? AND ${unlocked}
+              ORDER BY i.created_at ASC`,
+          )
+          .all(uid, from, ts, ts)
+    const span = ym ? 'month' : 'week'
     if (rows.length < WEEKLY_MIN_ITEMS) {
-      return { enough: false, count: rows.length, need: WEEKLY_MIN_ITEMS }
+      return { enough: false, count: rows.length, need: WEEKLY_MIN_ITEMS, span, ym }
     }
-    const stat = weeklyStat(rows)
+    const stat = weeklyStat(rows, span)
     const base = {
       enough: true,
       count: rows.length,
       from,
       to: ts,
+      span,
+      ym,
+      range: [dateOfRow(rows[0]), dateOfRow(rows[rows.length - 1])],
       days: stat.days,
       islands: stat.islands,
       moods: stat.moods,
     }
-    const key = `${uid}:${rows.length}:${rows[rows.length - 1].id}`
+    const key = `${uid}:${span}:${ym}:${rows.length}:${rows[rows.length - 1].id}`
     // 隐私开关优先于缓存：刚关掉「AI 读我的记忆」却看到一整段 AI 写的回顾，
     // 用户会以为开关没生效。关掉时直接给规则版，也**不读也不写** AI 版缓存。
     if (!Number(ensureUserSettings(uid).ai_read_memory)) return ruleOut(base, stat, rows)
@@ -2674,16 +2711,19 @@ const handlers = {
             {
               role: 'system',
               content:
-                '你在帮用户回看最近七天的日记。只依据给出的【资料】，不要编造没写过的地点/人物/事件。\n' +
+                `你在帮用户回看${span === 'month' ? `${stat.rangeLabel} 这些天` : '最近七天'}的日记。只依据给出的【资料】，不要编造没写过的地点/人物/事件。\n` +
                 '输出 JSON：{"title":"","text":"","highlights":[1,2,3]}\n' +
                 '· title：6~12 个字，要具体、像一句小标题（例如「把台灯修好了」「连着三天在雨里走」），' +
                 '禁止使用「本周回顾」「这一周」「时光飞逝」这类套话。\n' +
-                '· text：100~160 字，用第二人称「你」，像老朋友替你回看：先说这一周的重心是什么，' +
+                '· text：100~160 字，用第二人称「你」，像老朋友替你回看：先说我这段日子的重心是什么，' +
                 '再挑一两个具体细节（带日期或物件名），最后轻轻收一句。不要逐条罗列、不要点评好坏、' +
                 '不要用表情符号、不要用「首先/其次」。\n' +
+                (span === 'month'
+                  ? '· 注意：这次回看的是这个月的若干天，不是整整一周，别写「这一周」「本周」，要指时间就写具体日期。\n'
+                  : '') +
                 '· highlights：从资料里挑 3 条最值得回看的编号（1 开始的整数，必须是资料里存在的编号）。',
             },
-            { role: 'user', content: `资料（最近七天，共 ${usable.length} 条）：\n\n${docs}` },
+            { role: 'user', content: `资料（${span === 'month' ? stat.rangeLabel : '最近七天'}，共 ${usable.length} 条）：\n\n${docs}` },
           ],
         }),
         signal: AbortSignal.timeout(45_000),
@@ -2730,6 +2770,138 @@ const handlers = {
     return out
   },
 
+
+  // ---------------------------------------------------------------------------
+  // 读这个月：星空里那一句「这个月我在过什么日子」
+  //
+  // 和周回顾同一个做法（同一批记忆只生成一次、隐私开关优先、没密钥退回规则版），
+  // 只是窗口换成自然月、输出多带一条 pick —— 前端拿 pick 直接把那颗星打亮、
+  // 镜头推过去。这样"AI 读了这个月"不是一段飘在角落的文字，而是有一处落点。
+  // ---------------------------------------------------------------------------
+  'memory/month/read': async (p, uid, req) => {
+    guard(req, 'memory/month', 10, 60_000, '读得有点勤，歇一会儿再看')
+    if (!uid) throw err('请先登录')
+    if (!aiAllowed(uid, 'reply')) throw err('AI 功能已被管理员限制, 如有疑问请联系管理员')
+    const ym = String(p.ym || '').trim()
+    if (!/^\d{4}-\d{2}$/.test(ym)) throw err('月份格式不对')
+    const ts = now()
+    // 口径必须和星空一致：星空按 entry_date 分月，所以这里也按 entry_date；
+    // 没填日期的老数据退回 created_at（按本地时区取月份）
+    const rowDate = "COALESCE(NULLIF(trim(i.entry_date), ''), date(i.created_at / 1000, 'unixepoch', 'localtime'))"
+    const rows = db
+      .prepare(
+        `SELECT i.id, i.title, i.content, i.entry_date, i.created_at, i.mood, i.photo_note,
+                s.island_name AS space_name, s.name AS space_raw
+           FROM memory_item i JOIN memory_space s ON s.id = i.space_id
+          WHERE s.user_id = ?
+            AND substr(${rowDate}, 1, 7) = ?
+            AND (i.unlock_at = 0 OR i.unlock_at <= ?)
+          ORDER BY ${rowDate} ASC, i.created_at ASC`,
+      )
+      .all(uid, ym, ts)
+    if (rows.length < MONTH_MIN_ITEMS) {
+      return { enough: false, count: rows.length, need: MONTH_MIN_ITEMS, ym }
+    }
+    const days = new Set(rows.map(dateOfRow))
+    const islands = new Set(rows.map((r) => String(r.space_name || r.space_raw || '记忆空间')))
+    const moods = new Map()
+    for (const r of rows) {
+      const m = String(r.mood || '').trim()
+      if (m) moods.set(m, (moods.get(m) || 0) + 1)
+    }
+    const topMood = [...moods.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+    const longest = [...rows]
+      .filter((r) => String(r.content || '').trim().length > 0 || String(r.photo_note || '').trim())
+      .sort((a, b) => String(b.content || '').length - String(a.content || '').length)[0] || rows[rows.length - 1]
+    const base = { enough: true, count: rows.length, ym, days: days.size, islands: islands.size, mood: topMood }
+    const pickOf = (r) => ({ id: r.id, title: r.title || '未命名', date: dateOfRow(r), snippet: snippetOf(r) })
+
+    // 规则版：没密钥 / 关开关 / 模型挂了都还能给出一句完整的话，入口不会"点了没反应"
+    const rule = {
+      ...base,
+      degraded: 'nokey',
+      ai: false,
+      title: `${Number(ym.slice(5, 7))} 月的 ${rows.length} 条`,
+      text:
+        `${ym.replace('-', ' 年 ')} 月你写下了 ${rows.length} 条记忆，` +
+        (days.size > 1 ? `落在 ${days.size} 天里` : '集中在一天') +
+        (islands.size > 1 ? `，散在 ${islands.size} 座小岛上` : `，都在「${[...islands][0]}」里`) +
+        (topMood ? `，最多的心情是「${topMood}」。` : '。') +
+        '翻翻下面那几颗星，或者让它自己说一句。',
+      pick: pickOf(longest),
+    }
+
+    // 隐私开关优先于缓存：刚关掉「AI 读我的记忆」却看到一段 AI 写的月度回顾，
+    // 用户会以为开关没生效。关掉时直接给规则版，也不读不写 AI 缓存。
+    if (!Number(ensureUserSettings(uid).ai_read_memory)) return rule
+    const key = `${uid}:${ym}:${rows.length}:${rows[rows.length - 1].id}`
+    const cached = monthCache.get(key)
+    if (cached) return { ...cached, ...base, cached: true }
+    if (!keyDeepseek()) return rule
+    if (!takeQuota('month', uid, AI_DAILY_MONTH_LIMIT)) throw err('今天的月度回顾次数用完了，明天再来看吧')
+
+    const usable = rows.length > MONTH_MAX_DOCS ? rows.slice(-MONTH_MAX_DOCS) : rows
+    const docs = usable
+      .map((r, i) => {
+        const body = String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 240)
+        return `【${i + 1}】${dateOfRow(r)}｜${r.title || '未命名'}\n${body || '（无正文）'}`
+      })
+      .join('\n\n')
+    let parsed = null
+    try {
+      const res = await fetch(`${DEEPSEEK_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${keyDeepseek()}` },
+        body: JSON.stringify({
+          model: DEEPSEEK_MODEL,
+          temperature: 0.7,
+          max_tokens: 700,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你在帮用户回看他某个月的日记。只依据给出的【资料】，不要编造没写过的地点/人物/事件。\n' +
+                '输出 JSON：{"title":"","text":"","pick":1}\n' +
+                '· title：6~12 个字，要具体、像一句小标题（例如「在修那把旧椅子」「连着几天下班走了远路」），' +
+                '禁止「月度回顾」「这个月」「时光飞逝」这类套话。\n' +
+                '· text：100~160 字，用第二人称「你」，像老朋友替你回看：先说这个月的重心是什么，' +
+                '再挑一两个具体细节（带日期或物件名），最后轻轻收一句。不要逐条罗列、不要点评好坏、' +
+                '不要用表情符号、不要用「首先/其次」。\n' +
+                '· pick：从资料里挑 1 条最值得他回看的编号（必须是资料里存在的整数）。',
+            },
+            { role: 'user', content: `资料（${ym}，共 ${usable.length} 条）：\n\n${docs}` },
+          ],
+        }),
+        signal: AbortSignal.timeout(45_000),
+      })
+      const j = await res.json().catch(() => null)
+      if (!res.ok || !j) throw new Error(`deepseek ${res.status}`)
+      const raw = String(j.choices?.[0]?.message?.content ?? '')
+        .replace(/^\s*```(?:json)?\s*/i, '')
+        .replace(/\s*```\s*$/i, '')
+      const a = raw.indexOf('{')
+      const b = raw.lastIndexOf('}')
+      if (a >= 0 && b > a) parsed = JSON.parse(raw.slice(a, b + 1))
+    } catch (e) {
+      console.warn('[month] 生成失败, 退回规则版:', e?.message || e)
+    }
+
+    if (!parsed || !String(parsed.text || '').trim()) return { ...rule, degraded: 'ai' }
+    const idx = Number(parsed.pick) - 1
+    const pick = Number.isInteger(idx) && idx >= 0 && idx < usable.length ? usable[idx] : longest
+    const out = {
+      ...base,
+      degraded: '',
+      ai: true,
+      title: String(parsed.title || '').trim().slice(0, 16) || rule.title,
+      text: String(parsed.text || '').trim().slice(0, 400),
+      pick: pickOf(pick),
+    }
+    monthCache.set(key, out)
+    if (monthCache.size > 300) monthCache.clear()
+    return out
+  },
   'memory/semantic-search': async (p, uid, req) => {
     guard(req, 'memory/semantic', 40, 60_000, '搜索太频繁了，喘口气再搜')
     if (!uid) throw err('请先登录')
@@ -2781,6 +2953,10 @@ const handlers = {
       // prevIds 是上一轮引用过的那几条记忆，追问时直接沿用，别再重新检索。
       history: Array.isArray(p.history) ? p.history : [],
       prevIds: Array.isArray(p.prevIds) ? p.prevIds : [],
+      // 焦点：只读这一条记忆（长按一颗星让它说一句话）。0/空 = 正常检索
+      focusId: Number(p.focusId) || 0,
+      // 月份：星空里「问这个月」把候选收窄到 'YYYY-MM'（空 = 全库）
+      month: String(p.month || ''),
     })
   },
 
@@ -2824,6 +3000,8 @@ const handlers = {
         model: DEEPSEEK_MODEL,
         history: Array.isArray(p.history) ? p.history : [],
         prevIds: Array.isArray(p.prevIds) ? p.prevIds : [],
+        focusId: Number(p.focusId) || 0,
+        month: String(p.month || ''),
         onDelta: (t) => send({ t }),
       })
     } catch (e) {

@@ -224,10 +224,44 @@ async function prepare(uid, question, cfg = {}) {
   const isFollowUp = history.length > 0 && q.length <= 14 && /^(那|还有|后来|然后|这|它|再|为什么|怎么)/.test(q)
   const searchQ = isFollowUp && lastAsk ? `${lastAsk} ${q}` : q
 
-  const rows = myRows(uid)
+  let rows = myRows(uid)
+  // ★★ 「问某个月」（星空里的 AI 星导）：候选直接收窄到这个月。
+  //   光靠问题里那句"2026 年 12 月"是不行的 —— 月份是元数据，正文里没人写，
+  //   字面检索抓不到、向量也不认；实测当月 7 条，回答只捞到 2 条。
+  //   口径和星空/月度回顾一致：优先 entry_date，没填的按 created_at 的本地月份。
+  const ym = String(cfg.month || '').trim()
+  if (/^\d{4}-\d{2}$/.test(ym)) {
+    const ymOf = (r) => {
+      const d = String(r.entry_date || '').trim()
+      if (/^\d{4}-\d{2}/.test(d)) return d.slice(0, 7)
+      const dt = new Date(Number(r.created_at) || 0)
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
+    }
+    rows = rows.filter((r) => ymOf(r) === ym)
+  }
   const locked = lockedInfo(uid)
   const prevIds = (Array.isArray(cfg.prevIds) ? cfg.prevIds : []).map(Number).filter(Boolean).slice(0, 5)
-  const { docs, semanticUsed, total } = await pickDocs(uid, searchQ, rows, isFollowUp ? prevIds : [])
+  // ★ 焦点模式（前端「长按一颗星，让它说一句话」用）：只拿指定这一条当资料。
+  //   不做检索、不补近况 —— 实测多带几条时模型会把别的记忆揉进来
+  //   （问「饱后飘」答成了"朋友送你的那盏台灯"）。这里只服务"这一条"，宁可答得短。
+  const focusId = Number(cfg.focusId) || 0
+  const focusRow = focusId ? rows.find((r) => r.id === focusId) : null
+  let docs = []
+  let semanticUsed = false
+  // ★★ 「问某个月」不是"检索"，是"读完这个月再回答"：候选已经限定在这一个月里，
+  //   就不该再拿门槛去掐 —— 实测 7 条只挑出 2 条，模型只能答"就这两条"，
+  //   而用户问的是"这一个月都在过什么日子"。条数不多时整月都给（≤8 条，正文各 240 字）。
+  const monthMode = /^\d{4}-\d{2}$/.test(ym)
+  if (focusRow) {
+    docs = [focusRow]
+  } else if (monthMode && rows.length && rows.length <= 8) {
+    docs = rows
+  } else {
+    const picked = await pickDocs(uid, searchQ, rows, isFollowUp ? prevIds : [])
+    docs = picked.docs
+    semanticUsed = picked.semanticUsed
+  }
+  const total = rows.length
 
   // 引用列表：真正命中的排前面，兜底的"近况"排后面（同一批资料，给模型的顺序不变）
   const strong = docs.filter((d) => !d.weak)

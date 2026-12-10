@@ -175,7 +175,11 @@ export const cloudApi = {
   // 让 AI 看一眼这条记忆里的照片，写下一句描述（之后照片就能被搜到/被问到）
   describePhoto: (p) => call('ai/photo/describe', p),
   // 本周回顾：把最近七天写下的记忆拢成一段话 + 3 条值得回看的原文
-  weeklyReview: () => call('memory/weekly/review', {}),
+  // 传 { month: 'YYYY-MM' } 就改看那个月（站在某个月的星图上时必须传，否则数出来的
+  // 是"最近七天"，和眼前这个月完全不是一回事）
+  weeklyReview: (p) => call('memory/weekly/review', p || {}),
+  // 读这个月：星空里按月读一遍，返回一段话 + 最该回看的那一颗（pick）
+  monthRead: (p) => call('memory/month/read', p),
   listItems: (p) => call('memory/item/list', p),
   // 岛屿总览(我的记忆空间): 每条记忆自己是一座岛; 编辑悬停文案/外观; 删除 = 删该条记忆
   listIslands: () => call('memory/island/list'),

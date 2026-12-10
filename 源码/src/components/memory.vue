@@ -750,7 +750,13 @@
 
     <!-- 记忆星座：一年 12 个月各一团星，星点连线成星座，点星看那天的记忆。
          纯前端渲染（数据就是已加载的列表），不额外打接口。 -->
-    <div v-if="showSky" class="sky-mask" @click.self="showSky = false">
+    <div
+      v-if="showSky"
+      class="sky-mask mask-full"
+      @pointerdown.self="skyMaskDown = true"
+      @pointerup.self="onSkyMaskUp"
+      @wheel="skyWheel"
+    >
       <div class="sky" :class="{ lab: skyIsLab }">
         <div class="sky-head">
           <div class="sky-head-txt">
@@ -759,6 +765,18 @@
               {{ skyYear }} 年 · {{ skyStars }} 颗星 · {{ skyMonthCount }} 个月亮
             </p>
           </div>
+          <!-- ★ 星空里的 AI 入口。星空如果只是一张漂亮的图，用户看完就走；
+               它得当场回答"AI 在这儿能替我做什么" —— 点开是一张动作清单，
+               每一行都真的能跑（不是三个装饰按钮）。 -->
+          <button
+            class="sky-ai-btn"
+            :class="{ on: skyAiOpen }"
+            type="button"
+            :aria-expanded="skyAiOpen"
+            @click="toggleSkyAi"
+          >
+            <b aria-hidden="true">✦</b><span>AI</span><span class="t-long">星导</span>
+          </button>
           <!-- 全年星图：一眼看这一年 12 个星座各落了多少星，点一格就进那个月 -->
           <button
             class="sky-mode"
@@ -781,7 +799,7 @@
               {{ y }}
             </button>
           </div>
-          <button class="sky-x" type="button" aria-label="关闭" @click="showSky = false">×</button>
+          <button class="sky-x" type="button" aria-label="关闭" @click="closeSky">×</button>
         </div>
 
         <div class="sky-body">
@@ -850,23 +868,53 @@
             <div class="sky-zodiac">
               <span class="sky-glyph" aria-hidden="true">{{ skyCell.sym }}</span>
               <span class="sky-zname">{{ skyCell.m }} 月 · {{ skyCell.name }}</span>
-              <span v-if="skyIsLab" class="sky-zchip">粒子实验室</span>
+              <span v-if="skyIsLab" class="sky-zchip">三维星图</span>
             </div>
 
-            <!-- ★ 12 月专用：三维粒子太阳系。这一页的星座是射手座，主题本来就是
-                 "宇宙/观测"，只有真的三维场景才配得上；其余 11 个月仍是 SVG 星图。
+            <!-- ★ 三维粒子星图：12 个月共用同一套舞台（原先是 12 月专用，
+                 其余月份走 SVG）。星座骨架由 labLines 穿星而成，
+                 换月时 linesSig 变化会整场重建。
                  星体上不写字、没有流星，文字只在右侧清单和底部信息条。 -->
             <LabSky
               v-if="skyIsLab && !labFail"
               :items="skyCell.stars"
+              :lines="labLines"
+              :zname="skyCell.name"
+              :month="skyCell.m"
               :selected-id="labPickId"
               :hover-id="labHoverId"
               :low="skyLabLow"
               @pick="labPickIt"
               @hover="labHoverId = $event"
               @open="labOpenIt"
+              @hold="labHoldIt"
               @fail="labFail = true"
             />
+
+            <!-- ★ 长按一颗星 → 它自己说一句话（AI 星语）。
+                 定位就是按下那一刻那颗星的屏幕坐标，所以卡片浮在星正上方，
+                 下面用一根细线连回去；只有「翻开这条」能点，其余部分不拦鼠标，
+                 否则拖拽转星座会被这张卡挡住。 -->
+            <div
+              v-if="starSay"
+              class="star-say"
+              :style="{
+                left: `${starSay.x}px`,
+                top: `${starSay.y}px`,
+                '--ss-tail': `${starSay.tail}px`,
+              }"
+            >
+              <p class="ss-title">{{ starSay.title || '这颗星' }}</p>
+              <p v-if="starSay.text" class="ss-text">{{ starSay.text }}</p>
+              <p v-else-if="starSay.err" class="ss-text ss-dim">
+                {{ starSay.local || '这条记忆没有留下正文' }}
+              </p>
+              <p v-else class="ss-text ss-dim">
+                <span class="ss-dots" aria-hidden="true"><b></b><b></b><b></b></span>
+                它在回想…
+              </p>
+              <button class="ss-open" type="button" @click="starSayOpen">翻开这条</button>
+            </div>
 
             <svg
               v-if="!skyIsLab || labFail"
@@ -1135,7 +1183,12 @@
           <!-- ★ 右侧记忆栏：星空是"这个月长什么样"，这一栏是"这个月都是什么"。
                两边必须能互相指认：鼠标划过一行，星空里那颗星就亮起来并露出名字；
                点一行就翻开那条记忆。没有这一栏，星空再美也只是个装饰。 -->
-          <aside v-if="skyRows.length" class="sky-side" aria-label="这个月的记忆">
+          <aside
+            v-if="skyRows.length"
+            class="sky-side"
+            :class="{ 'ai-dim': skyAiOpen }"
+            aria-label="这个月的记忆"
+          >
             <div class="side-head">
               <span>本月的记忆</span>
               <em>{{ skyCell.stars.length }} 条</em>
@@ -1170,7 +1223,7 @@
           </template>
           <template v-else-if="skyIsLab && labPick && !labFail">
             <b>{{ labPick.title || '无题' }}</b>
-            <span>{{ labPick.ymd }} · {{ labPick.len }} 字 · 已定位到第 {{ labPickOrbit }} 条轨道</span>
+            <span>{{ labPick.ymd }} · {{ labPick.len }} 字 · 星座第 {{ labPickOrbit }} 颗 / 共 {{ skyCell.stars.length }} 颗</span>
             <em class="sky-keys">再点一次打开</em>
           </template>
           <template v-else-if="skyHover">
@@ -1181,6 +1234,74 @@
             <span>{{ skyFoot }}</span>
             <em class="sky-keys">← → 翻月</em>
           </template>
+          <!-- ★ 星空如果只有"看"，AI 就永远藏在右上角一个小按钮里。
+               底部这一句常驻（不看当前有没有选中星），第一次进来就能看见
+               "这里能让 AI 干活"。 -->
+          <button v-if="!skyAiOpen" class="sky-ai-nudge" type="button" @click="toggleSkyAi">
+            ✦ 让 AI 读读这个月
+          </button>
+        </div>
+
+        <!-- ✦ AI 星导：站在某个月的星图前，"AI 能替我做点什么"必须有答案 -->
+        <div v-if="skyAiOpen" class="sky-ai" role="dialog" aria-label="AI 星导">
+          <div class="ai-head">
+            <span>✦ AI 星导</span>
+            <button class="ai-x" type="button" aria-label="收起" @click="skyAiOpen = false">×</button>
+          </div>
+
+          <div v-if="skyAiBusy" class="ai-busy">
+            <span class="ss-dots" aria-hidden="true"><b></b><b></b><b></b></span>
+            拾光在翻这个月…
+          </div>
+
+          <template v-else-if="skyAiRes">
+            <template v-if="skyAiRes.enough === false">
+              <p class="ai-lead">
+                {{ skyAiRes.ym.replace('-', ' 年 ') }} 月只有 {{ skyAiRes.count }} 条，攒到
+                {{ skyAiRes.need }} 条才读得出一个"月"。
+              </p>
+              <button class="ai-more" type="button" @click="skyAiRes = null">看看还能做什么</button>
+            </template>
+            <template v-else>
+              <p class="ai-title">{{ skyAiRes.title }}</p>
+              <p class="ai-text">{{ skyAiRes.text }}</p>
+              <button v-if="skyAiRes.pick" class="ai-pick" type="button" @click="skyAiGoPick">
+                <i>最该回看的一颗</i>
+                <b>{{ skyAiRes.pick.title || '无题' }}</b>
+                <span>{{ skyAiRes.pick.date }}<template v-if="skyAiRes.pick.snippet"> · {{ skyAiRes.pick.snippet }}</template></span>
+              </button>
+              <div class="ai-foot">
+                <span>
+                  {{ skyAiRes.ai ? '✨ AI 读的' : '规则版（未开 AI 或无密钥）' }} ·
+                  {{ skyAiRes.count }} 条 / {{ skyAiRes.days }} 天
+                </span>
+                <button type="button" @click="skyAiRes = null">换一个</button>
+              </div>
+            </template>
+          </template>
+
+          <template v-else>
+            <p v-if="skyAiErr" class="ai-err">{{ skyAiErr }}</p>
+            <p class="ai-lead">
+              站在{{ skyOverview ? ` ${skyYear} 年的星图前` : ` ${skyCell.m} 月的星图上` }}，可以让拾光：
+            </p>
+            <button class="ai-act" type="button" @click="readMonth">
+              <b>读这个月</b>
+              <span>把本月 {{ skyCell.stars.length }} 条拢成一段话，并指出最该回看的那一颗</span>
+            </button>
+            <button class="ai-act" type="button" @click="skyAiAskMonth">
+              <b>问这个月</b>
+              <span>用一句大白话问，答案带着原文依据，能点开核对</span>
+            </button>
+            <button class="ai-act" type="button" @click="skyAiWeekly">
+              <b>{{ skyAiWeekLabel }}</b>
+              <span>{{ skyAiWeekHint }}</span>
+            </button>
+            <p class="ai-tip">
+              还有两件事不用点按钮：<b>长按</b>任意一颗星，它会用一句话说自己是谁；
+              <b>点开</b>一条记忆，照片能让 AI 看过后写一句描述（之后搜得到）。
+            </p>
+          </template>
         </div>
       </div>
     </div>
@@ -1189,14 +1310,14 @@
     <div v-if="weeklyOpen" class="dialog-mask weekly-mask" @click.self="closeWeekly">
       <div class="dialog weekly-dialog">
         <div class="dialog-head">
-          <span class="dialog-title">本周回顾</span>
+          <span class="dialog-title">{{ weeklyScope ? '这个月的回顾' : '本周回顾' }}</span>
           <button class="dialog-close" type="button" aria-label="关闭" @click="closeWeekly">x</button>
         </div>
         <div v-if="weeklyLoading" class="weekly-loading">
           <i class="ask-dot" aria-hidden="true"></i>
           <i class="ask-dot" aria-hidden="true"></i>
           <i class="ask-dot" aria-hidden="true"></i>
-          <span>把这七天的日记拢一拢…</span>
+          <span>{{ weeklyScope ? '把这个月的日记拢一拢…' : '把这七天的日记拢一拢…' }}</span>
         </div>
         <template v-else-if="weeklyErr">
           <p class="weekly-empty">{{ weeklyErr }}</p>
@@ -1204,7 +1325,8 @@
         </template>
         <template v-else-if="weekly && !weekly.enough">
           <p class="weekly-empty">
-            这七天你写了 {{ weekly.count }} 条，攒到 {{ weekly.need }} 条就能看回顾了。
+            {{ weekly.span === 'month' ? '这个月' : '这七天' }}你写了 {{ weekly.count }} 条，攒到
+            {{ weekly.need }} 条就能看回顾了。
           </p>
           <p class="weekly-empty-sub">回顾不是统计报表 —— 太少的一天，拢起来也没什么可看的。</p>
         </template>
@@ -1528,12 +1650,18 @@
         </ul>
       </div>
     </Transition>
+
+    <!-- 进出星空的那一段：坐火箭上太空 / 回家。
+         整块是 fixed 全屏、盖在星空之上（z-index 96），放最后就不用跟别的浮层抢层级。 -->
+    <Transition name="ride">
+      <RocketRide v-if="rideMode" :mode="rideMode" :quick="rideQuick" @done="onRideDone" />
+    </Transition>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router'
 import { useMemoriesStore, TIME_OPTIONS } from '@/stores/memories'
 import { useCloudAuthStore } from '@/stores/cloudAuth'
 import { useGuideStore } from '@/stores/guide'
@@ -1547,6 +1675,8 @@ import { chatWithDeepSeek, refreshAiStatus, aiPermInfo, imageReady } from '@/api
 import { useVoiceInput, VOICE_MAX_SEC } from '@/composables/useVoiceInput'
 import IdleThought from './idleThought.vue'
 import LabSky from './labSky.vue'
+// 进出星空的那段动画：只是个 SVG/CSS 的过场，不含 three，不需要懒加载
+import RocketRide from './rocketRide.vue'
 import { useSpacePrefsStore } from '@/stores/spacePrefs'
 
 const store = useMemoriesStore()
@@ -1958,6 +2088,74 @@ watch(() => capsules.value.length, () => scheduleCapsuleUnlock())
 //   条数少时星落在这个星座最亮的几颗锚点上，条数一多就沿连线加密 —— 越写越稠密；
 //   删掉一条，那颗星当场消失，剩下的重新匀开。所以"数据量"是看得见的。
 const showSky = ref(false)
+// ★★ 进出星空的过场（用户要的"坐火箭上太空 / 坐火箭回家"）。
+//    '' = 没有过场；'launch' 点火升空，'return' 降落回家。
+//    过场是盖在星空之上的全屏一层（z-index 96），跑完才真正挂/卸 showSky ——
+//    所以打开时人是从地面"飞"进星空的，关闭时是"落"回地面再看到记忆页。
+const rideMode = ref('')
+// 低动效偏好下走"快版"（1.2s / 1.4s），而不是干脆不播 ——
+// 这段过场是用户点名要的，"点了没反应"比"动得快"更像故障。
+const rideQuick = ref(false)
+function startRide(mode) {
+  rideQuick.value =
+    spacePrefs.motion === '低' ||
+    (typeof window !== 'undefined' &&
+      !!window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  rideMode.value = mode
+}
+function onRideDone() {
+  if (rideMode.value === 'return') {
+    // 先卸星空，再让过场淡出：记忆页在下面等着，不会闪黑
+    showSky.value = false
+  }
+  rideMode.value = ''
+}
+// ★ 只有"按下和抬起都在遮罩上"才关弹层。
+//   原来用 @click.self：拖星座时手指/鼠标从星图滑出去再松开，
+//   click 会落到两者的共同祖先（遮罩）上，弹层当场被关掉 —— 看着像"一滑就退出去了"。
+const skyMaskDown = ref(false)
+function closeSky() {
+  if (!showSky.value || rideMode.value) return
+  // 星语卡是浮在星空上的，过场一开始就该收掉（它没有自己的关闭按钮）
+  starSayClose()
+  startRide('return')
+}
+function onSkyMaskUp() {
+  if (skyMaskDown.value) closeSky()
+  skyMaskDown.value = false
+}
+// ★ 星图里"拖出画布"不该等于"退出"：用户反馈过两次，一转星座就滑回欢迎页。
+//   Chrome/Edge 会把**没被消耗掉的横向滚轮**（触控板双指横滑）判成历史后退，
+//   而这串滚轮落在画布外时没有任何人 preventDefault。所以弹层自己吞掉横向滚轮：
+//   纵向照旧留给面板滚动，右侧记忆栏是可横滑列表，也不拦。
+function skyWheel(e) {
+  if (!showSky.value) return
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
+  const t = e.target
+  if (t && t.closest && t.closest('.side-list')) return
+  e.preventDefault()
+}
+// ★ 兜底：真让后退手势穿过来了，也要把人留在星空里（不然整页回到欢迎页）。
+//   这是最后一道防线 —— 前面已经被 wheel / touch-action / overscroll 拦了三层。
+onBeforeRouteLeave(() => {
+  if (!showSky.value) return true
+  // 后退已经把地址栏改了：先拨回当前路由，否则地址和画面会对不上
+  if (typeof history !== 'undefined') history.pushState(history.state, '', route.fullPath)
+  return false
+})
+// ★ 弹层打开时给 <html> 挂 sky-lock：Chrome/Edge 会把"双指横滑"判成历史导航，
+//   在星图上拖星座一划就退回欢迎页（用户反馈"一不小心滑动就到欢迎页"）。
+//   overscroll-behavior 必须写在根元素上才拦得住这个手势。
+watch(showSky, (v) => {
+  if (typeof document === 'undefined') return
+  document.documentElement.classList.toggle('sky-lock', !!v)
+  // 关掉星空时那张「星语」卡必须一起收：它是浮在星空上的，没有自己的关闭按钮
+  if (!v && typeof starSayClose === 'function') starSayClose()
+})
+onUnmounted(() => {
+  if (typeof document !== 'undefined') document.documentElement.classList.remove('sky-lock')
+})
 // ★ 必须是 shallowRef：`ref(obj)` 会把对象包成 reactive 代理，
 //   于是 `skyHover === s`（模板里 v-for 的原始对象）永远为 false ——
 //   列表划过、星星高亮全都不亮，而且一点报错都没有（坑了一整轮）。
@@ -2026,7 +2224,7 @@ function skyKeydown(e) {
   } else if (e.key === 'Escape') {
     e.preventDefault()
     if (skyOverview.value) skyOverview.value = false
-    else showSky.value = false
+    else closeSky()
   }
 }
 
@@ -2104,13 +2302,34 @@ const ZODIAC = [
     [[24, 28], [22, 18], [28, 14]],
     [[44, 38], [46, 46]],
   ] },
-  // 射手：茶壶身 + 壶盖 + 壶嘴
+  // 射手：12 月专用，一条"弓 + 箭"的弧形星链
+  // ★ 其他月份仍是拟合骨架；12 月这张是手绘的，因为旧骨架在 3D 舞台里
+  //   缩成一根竖条（宽高比 42:32 再被透视一压就没形了）。重绘后整体斜向
+  //   展开、宽高比 2.5，恒星的弧长分布天然铺满画幅。
+  //   弧长（≈106 单位）决定恒星间距，改动这里等于改 3D 里的布星节奏。
   { m: 12, name: '射手座', sym: '♐', lines: [
-    [[24, 34], [34, 30], [44, 32]],
-    [[44, 32], [50, 40], [46, 48], [34, 48], [24, 40], [24, 34]],
-    [[34, 30], [32, 20], [42, 16], [50, 24], [44, 32]],
-    [[50, 40], [60, 44]],
-    [[52, 26], [66, 20]],
+    // ★★ 一条星座星链（用户："恒星应该跟随对应的星座线，现在感觉像随机生成的"）：
+    //   恒星就长在这条折线的节点之间，3D 里画的线也只用这条折线（星是它的顶点）——
+    //   看不到没有星的线，也看不到不在线上的星。
+    //   形状 = 一张弓 + 一支箭：13 个点排在一条二次贝塞尔上，弓腹比两端连线
+    //   低 8.7 个单位（拉满画幅的弧，不是一根斜直线），左上弓梢到右上箭尖一气呵成。
+    //   ★ 点是等参取的：曲率均匀，即使只有 5 颗星（用其中 5 个节点）也看得出是弧。
+    //   ★ 弧长决定恒星间距：改点等于改布星节奏。
+    [
+      [3.5, 47.5], // 左弓梢
+      [12.0, 46.8],
+      [20.5, 45.6],
+      [28.8, 44.0],
+      [37.0, 41.9],
+      [45.1, 39.4],
+      [53.1, 36.5], // 弓腹（最低点）
+      [61.0, 33.1],
+      [68.8, 29.3],
+      [76.5, 25.0],
+      [84.1, 20.3],
+      [91.6, 15.1],
+      [99.0, 9.5], // 箭尖
+    ],
   ] },
 ]
 
@@ -2141,12 +2360,43 @@ function fitZodiac(lines, maxW = 50, maxH = 36) {
   const map = ([x, y]) => [+(ox + (x - minX) * s).toFixed(2), +(oy + (y - minY) * s).toFixed(2)]
   return lines.map((l) => l.map(map))
 }
+// ★ 3D 里恒星只沿**一条主链**走（其余分叉在 3D 里没有星、就不画线）。
+//   取最长的那一段当主链：形状最完整，星也排得开。
+function mainRoute(lines) {
+  let best = lines[0] || []
+  let bestLen = -1
+  for (const l of lines) {
+    let len = 0
+    for (let i = 1; i < l.length; i++) len += Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1])
+    if (len > bestLen) {
+      bestLen = len
+      best = l
+    }
+  }
+  return best
+}
 // 手机屏只有 366 宽：同样按 50×36 收着画，星座会小到看不清，所以手机上放大到 68×48
 const ZODIAC_FIT = computed(() =>
-  ZODIAC.map((z) => ({
-    ...z,
-    lines: skyNarrow.value ? fitZodiac(z.lines, 70, 50) : fitZodiac(z.lines, 58, 42),
-  })),
+  ZODIAC.map((z) => {
+    // ★★ 所有月份都用 3D 舞台（不再只有 12 月），所以取景必须**跟视口无关**：
+    //   坐标一变 labSky 就整场重建、恒星位置全变（桌面上拖窗口就会闪一下）。
+    //   12 月这张是横构图，留 66×26；其余月份用同一个盒子按 min 比例缩放，
+    //   各自的长宽比不变，只是整体框在 66×40 里。
+    let fitted = z.m === 12 ? fitZodiac(z.lines, 66, 26) : fitZodiac(z.lines, 66, 40)
+    if (z.m !== 12) {
+      // ★★ 3D 镜头默认对视 (0,0) = 画布中心 (50,31)，而 fitZodiac 归中的是
+      //   **整张骨架**的外接框。分叉多的星座（天蝎、天秤）主链并不在正中，
+      //   实测天蝎的主链中心偏左 0.53 世界单位 → 第一颗星直接被画布左沿切掉半个。
+      //   所以再把"主链"的外接框搬到画布中心：3D 里星座永远居中。
+      const r = mainRoute(fitted)
+      const rx = r.map((p) => p[0])
+      const ry = r.map((p) => p[1])
+      const ox = (Math.min(...rx) + Math.max(...rx)) / 2
+      const oy = (Math.min(...ry) + Math.max(...ry)) / 2
+      fitted = fitted.map((l) => l.map(([x, y]) => [+(x - ox + 50).toFixed(2), +(y - oy + 31).toFixed(2)]))
+    }
+    return { ...z, lines: fitted }
+  }),
 )
 
 // 背景星尘：纯装饰、不参与点击、也不跟数据走 —— 真实夜空本来就有暗星。
@@ -2289,6 +2539,118 @@ function spreadOnPath(lines, count, seed) {
   return out
 }
 
+// 12 月专用：恒星位置 = 星座骨架上的一个**由 id 定死**的点。
+// ★ 不能用"按当月第几条均匀分配"：位置一旦跟条数或下标挂钩，
+//   加一条所有星都要重排、删一条剩下的也会挪窝 —— 刚点完右边，星已经不在原处，
+//   看着就是"点错了地方"，也看不出"新写的那条长在哪"。
+//   这里取 id 的黄金比例小数位当弧长：相邻 id 天然低差异散开（633→0.12、634→0.73…），
+//   位置是 id 的纯函数 —— 新增只多一颗、删除只少一颗，其余恒星绝对不动。
+function spreadOnConstellation(lines, stars, placeLines, slots = 0) {
+  // placeLines：只用这几条线摆星（12 月只给"弓身"，星才会横着排开）。
+  //   不传就退回用全部线 —— 其余月份的 2D 用法完全不变。
+  // slots：12 月的 3D 星图才传（弓背等分成几个"星位"）。见下方"星位"。
+  //   它同时解决两件互相拉扯的事：① 两颗不叠在一起；② 增删一条别人不动。
+  const segs = []
+  let total = 0
+  for (const line of placeLines && placeLines.length ? placeLines : lines) {
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1]
+      const b = line[i]
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 0.001
+      segs.push({ a, b, len, at: total })
+      total += len
+    }
+  }
+  if (!segs.length) return stars.map(() => ({ x: 50, y: 31, major: false, slot: 0.5 }))
+  const at = (d) => {
+    let lo = 0
+    let hi = segs.length - 1
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1
+      if (segs[mid].at <= d) lo = mid
+      else hi = mid - 1
+    }
+    const g = segs[lo]
+    const k = Math.min(1, Math.max(0, (d - g.at) / g.len))
+    return {
+      x: g.a[0] + (g.b[0] - g.a[0]) * k,
+      y: g.a[1] + (g.b[1] - g.a[1]) * k,
+      nx: -g.b[1] + g.a[1],
+      ny: g.b[0] - g.a[0],
+    }
+  }
+  // 1) 先按 id 定出每颗星在弧上的"基础位置"（纯函数，增删不动别人）
+  let fs = stars.map((s) => 0.045 + fracOf((Number(s.id) || 1) * 0.6180339887) * 0.91)
+
+  // 2) ★★ 12 月 3D 用「等分」：按 id 从小到大排队，沿弓背均匀铺开。
+  //   为什么不是"坑位 + 哈希挑坑"：坑数固定时相邻坑在屏幕上只有 45~50px，
+  //   比恒星直径（50~71px）还小 —— 两颗星挑到相邻坑就又糊成一团（实测 633/636
+  //   贴成一颗双色球）。等分则保证任意两颗的间距 = 0.86/(n-1) 段弧，
+  //   5 颗时中心距 ~127px，怎么增删都不会再挨上。
+  //   代价：新增一条时其余恒星会整体重排（各自让出一点间距）—— 这是
+  //   "星座长大了一点"的自然表现；颜色和选中仍只认 id，不会亮错星。
+  if (slots > 1) {
+    const ordered = [...stars].sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0))
+    const n = ordered.length
+    const fOf = new Map()
+    ordered.forEach((s, i) => {
+      // 只留一颗时放正中；多颗时两端留 7% 余量，不顶到弓梢尖角
+      const f = n === 1 ? 0.5 : 0.07 + (i * 0.86) / (n - 1)
+      fOf.set(s, f)
+    })
+    fs = stars.map((s) => fOf.get(s))
+  }
+
+  // 3) 防重叠（仅在没给星位时用，比如 2D 老路径）：新增一条记忆时，
+  //   它的 id 哈希可能正好落在某颗星附近，
+  //   两颗恒星直接叠成一团（用户截图：金球和蓝球各露一半、看不出是两颗）。
+  //   这里沿弧长做一次一维松弛：仍以 id 的位置为准，只在间距不足时把这一小段
+  //   **顺着弧往后推开**；推力只传导到相邻几颗，远处的星一动不动，
+  //   所以增删仍然是局部微调，而不是"全体重排"。
+  if (slots <= 1 && fs.length > 1) {
+    const order = fs.map((f, i) => ({ i, f })).sort((a, b) => a.f - b.f)
+    // 条目多时自动压缩目标间距（否则 N 大了根本排不开）
+    const gap = Math.min(0.19, 0.92 / fs.length)
+    for (let k = 1; k < order.length; k++) {
+      const prev = fs[order[k - 1].i]
+      if (fs[order[k].i] < prev + gap) fs[order[k].i] = prev + gap
+    }
+    // 推到尾端越界 → 反向回压一遍，保证两端都留在 [0.035, 0.965]
+    const last = order[order.length - 1].i
+    if (fs[last] > 0.965) {
+      fs[last] = 0.965
+      for (let k = order.length - 2; k >= 0; k--) {
+        const next = fs[order[k + 1].i]
+        if (fs[order[k].i] > next - gap) fs[order[k].i] = next - gap
+      }
+    }
+    // 反向压过头（整体偏左）→ 整段平移回来，别让第一颗掉出弓梢
+    const head = order[0].i
+    if (fs[head] < 0.035) {
+      const shift = 0.035 - fs[head]
+      for (const o of order) fs[o.i] = Math.min(0.965, fs[o.i] + shift)
+    }
+  }
+
+  return stars.map((s, i) => {
+    const f = fs[i]
+    const p = at(total * f)
+    // ★ 恒星就站在连线上（不做横向偏移）：2D 与 3D 都要看得出"星在星座轨迹上"，
+    //   横向抖 0.3 个单位在 3D 俯视时就会被放大成"漂在旁边"。
+    return {
+      // 保留 3 位：2 位会把星点挤出轨迹约 1.6e-4 世界单位（肉眼无感，但既然要求"在线上"就做实）
+      x: +p.x.toFixed(3),
+      y: +p.y.toFixed(3),
+      major: i < 3,
+      // 沿骨架的位置（0~1）：底栏"星座第 N 颗"按它排序，和 3D 里的先后一致
+      slot: +f.toFixed(4),
+    }
+  })
+}
+function fracOf(v) {
+  return v - Math.floor(v)
+}
+
 // 星点是四角星（sparkle），不是圆点：圆点再亮也像 LED，星形才有"星"的样子。
 //   k 是腰部收缩比，越小越尖；亮星饱满一点（0.3），散星细长一点（0.24）。
 function starPath(x, y, r, k = 0.26) {
@@ -2357,12 +2719,29 @@ const skyMonths = computed(() => {
     let hero = null
     for (const s of cell.stars) if (!hero || s.len >= hero.len) hero = s
     if (cell.stars.length < 2) hero = null
-    const pos = spreadOnPath(ZODIAC_FIT.value[cell.m - 1].lines, cell.stars.length, cell.m * 131)
+    // 所有月份都走"固定链位"：恒星长在主链上，按 id 升序等分 —— 增删不挪窝、
+    // 两颗不会叠在一起，3D 与 2D 坐标同一份。
+    const route = mainRoute(ZODIAC_FIT.value[cell.m - 1].lines)
+    const pos = spreadOnConstellation(
+      ZODIAC_FIT.value[cell.m - 1].lines,
+      cell.stars,
+      [route],
+      // ★ 主链等分成 7 个星位：12 月弓背在 918px 画布上的投影约 780px，
+      //   相邻星位 ≈ 72px —— 最大那颗（hero，屏幕直径 ~71px）也刚好不碰
+      //   （原来按弧长 13% 硬算，实测中心距只有 43px，两颗球贴着像一颗）。
+      //   ★ 坑数不能贪多：12 坑时相邻只 45px，比恒星直径还小，
+      //     两颗星挑到相邻坑就又叠上了（实测 633/636 糊成一团）。
+      7,
+    )
     cell.stars.forEach((s, i) => {
       const p = pos[i]
-      s.x = +p.x.toFixed(2)
-      s.y = +p.y.toFixed(2)
+      // 3 位小数：2 位会把星点从轨迹上挤出去约 1.6e-4 世界单位（用户要求"星在线上"，做实）
+      s.x = +p.x.toFixed(3)
+      s.y = +p.y.toFixed(3)
       s.major = !!p.major
+      // ★ 沿星座路径的位置（0~1）：3D 里要按这个顺序把星串成一条折线，
+      //   底栏「第几颗」也按它排。以前这个字段没落到星上，等于恒等于 0。
+      s.slot = Number(p.slot) || 0
       s.hero = s === hero
       // 星等：写得越长越亮越大 —— 偏亮的都是"这天有点东西"的记忆
       const mag = Math.min(1, s.len / 320)
@@ -2535,6 +2914,8 @@ function openSky() {
   skyOverview.value = false
   skyParReset()
   showSky.value = true
+  // 先点火升空，落定之后再露出星空（星空在这 2.6s 里于过场底下默默渲染好）
+  startRide('launch')
   // 落在 12 月时，顺手把选中态落到当月的"主角"上
   labAutoPick()
 }
@@ -2550,12 +2931,121 @@ function openSkyStar(s) {
   detailEntry.value = s.entry
 }
 
-/* ---- 12 月：三维粒子太阳系（其余月份仍是 SVG 星座图，互不影响） ----
+/* ---- 三维粒子星图：12 个月全部走这一套（原先只有 12 月，其余是 SVG） ----
    这一页的"选中"是两段式：第一次点只是把镜头收过去（看得清是哪颗），
    再点同一条才翻开记忆 —— 否则在星系里转一圈，手一滑就弹详情。 */
 const spacePrefs = useSpacePrefsStore()
-const skyIsLab = computed(() => skyMonth.value === 12)
+// ★★ 全部月份都上 3D。SVG 那套只在 WebGL 失败（labFail）时兜底。
+const skyIsLab = computed(() => true)
 const skyLabLow = computed(() => spacePrefs.motion === '低')
+// ★★ 3D 星图的星座线 = **穿过恒星的折线**，而不是另画一张图。
+//   规则：把当前这个月的星按 slot 排好，相邻两颗之间把骨架路径上落在中间的那些
+//   顶点补进去 —— 于是
+//   ① 每颗星都是这条折线的顶点（星一定在线上）；
+//   ② 折线只从第一颗星画到最后一颗星（不会出现"没有星的线"）；
+//   ③ 星越多，补进来的骨架顶点越密，星座轮廓越完整（壶嘴、壶把、弓梢一个个显形）。
+//   之前是"骨架画全套 + 星只沿弓背一条弧等分"，两套东西互不相干，看着像随机撒的。
+const labLines = computed(() => {
+  const mi = Math.min(11, Math.max(0, (Number(skyMonth.value) || 12) - 1))
+  const route = mainRoute(ZODIAC_FIT.value[mi].lines)
+  const spots = (skyMonths.value[mi]?.stars || [])
+    .filter((s) => Number.isFinite(s.x) && Number.isFinite(s.y))
+    .map((s) => ({ x: s.x, y: s.y, slot: Number(s.slot) || 0 }))
+    .sort((a, b) => a.slot - b.slot)
+  if (!spots.length) return [route]
+  if (spots.length === 1) return [[[spots[0].x, spots[0].y]]]
+  const cum = [0]
+  for (let i = 1; i < route.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(route[i][0] - route[i - 1][0], route[i][1] - route[i - 1][1]))
+  }
+  const total = cum[cum.length - 1] || 1
+  const out = [[spots[0].x, spots[0].y]]
+  for (let k = 1; k < spots.length; k++) {
+    const f0 = spots[k - 1].slot
+    const f1 = spots[k].slot
+    for (let i = 1; i < route.length; i++) {
+      const f = cum[i] / total
+      // 严格夹在星与星之间：两端就是星本身，不重复补点
+      if (f > f0 + 1e-6 && f < f1 - 1e-6) out.push(route[i])
+    }
+    out.push([spots[k].x, spots[k].y])
+  }
+  return [out]
+})
+/* ---- ✦ AI 星导 ----
+   用户的原话是"记忆星空感觉还是没有体现 AI 可以干什么"：星空做得再好看，
+   它也只是"看"；不把 AI 的动作摆在明面上，用户根本不知道这儿能做什么。
+   所以这里不做"智能推荐"这类虚的，只摆三条真的能跑的动作 +
+   两条不用点按钮的（长按星语、照片描述）。
+   ★ 读这个月走后端 memory/month/read（同一批记忆只生成一次，有缓存）。 */
+const skyAiOpen = ref(false)
+const skyAiBusy = ref(false)
+const skyAiRes = ref(null)
+const skyAiErr = ref('')
+let skyAiSeq = 0
+function toggleSkyAi() {
+  skyAiOpen.value = !skyAiOpen.value
+  skyAiErr.value = ''
+  // 每次打开都回到"能做什么"第一屏：上一份月读说的是"上次打开时的那个月"
+  if (skyAiOpen.value) skyAiRes.value = null
+}
+async function readMonth() {
+  if (skyAiBusy.value) return
+  const seq = ++skyAiSeq
+  skyAiBusy.value = true
+  skyAiErr.value = ''
+  skyAiRes.value = null
+  try {
+    const ym = `${skyYear.value}-${String(skyMonth.value).padStart(2, '0')}`
+    const r = await cloudApi.monthRead({ ym })
+    if (seq === skyAiSeq) skyAiRes.value = r
+  } catch (e) {
+    if (seq === skyAiSeq) skyAiErr.value = e.message || '这个月没读出来，稍后再试'
+  } finally {
+    if (seq === skyAiSeq) skyAiBusy.value = false
+  }
+}
+// 「问这个月」：打开问拾光并把问题填好、直接问 —— 用户点这一下就是个"要答案"的动作，
+// 再让他手动按一次发送，等于把一次点击拆成两次。
+function skyAiAskMonth() {
+  const m = skyCell.value?.m || skyMonth.value
+  skyAiOpen.value = false
+  openAsk()
+  askQ.value = `我 ${skyYear.value} 年 ${m} 月都在过什么日子？`
+  // 把候选钉死在这个月，否则模型只按字面去抓"12 月"（正文里根本没这两个字）
+  askMonth.value = `${skyYear.value}-${String(m).padStart(2, '0')}`
+  doAsk()
+}
+function skyAiWeekly() {
+  // 全年视图没有"某个月"，那就是真的最近七天；单月视图必须钉住这个月
+  const ym = skyOverview.value
+    ? ''
+    : `${skyYear.value}-${String(skyCell.value?.m || skyMonth.value).padStart(2, '0')}`
+  skyAiOpen.value = false
+  openWeekly(ym)
+}
+// 第三个动作在两处场景下说的不是同一件事：单月是"翻这个月"（口子必须跟着星图），
+// 全年才是真的"看最近七天"。
+const skyAiWeekLabel = computed(() => (skyOverview.value ? '看这七天' : '翻翻这个月'))
+const skyAiWeekHint = computed(() =>
+  skyOverview.value
+    ? '最近一周拢成一段「我在过什么日子」'
+    : `把 ${skyCell.value?.m || skyMonth.value} 月这 ${skyCell.value?.stars.length || 0} 条拢成一次回顾，挑出 3 条值得重看的`,
+)
+// 「最该回看的一颗」：不跳详情，先在星图上选中它 —— 先让人看见那颗星亮起来，
+// 再决定要不要翻开。这正是星座存在的意义（列表里点一条就没有这个"看见"）。
+function skyAiGoPick() {
+  const id = skyAiRes.value?.pick?.id
+  skyAiOpen.value = false
+  if (id == null) return
+  if (skyIsLab.value) labPickIt(id)
+  else {
+    const st = skyCell.value.stars.find((x) => String(x.id) === String(id))
+    if (st) skyHover.value = st
+    labRevealRow(id)
+  }
+}
+
 const labPickId = ref(null)
 const labHoverId = ref(null)
 // 3D 起不来（没有 WebGL / 上下文丢失）就回退到原来的星图，别让这一页开天窗
@@ -2564,13 +3054,16 @@ const labPick = computed(() => {
   if (!skyIsLab.value || labPickId.value == null) return null
   return skyCell.value.stars.find((s) => String(s.id) === String(labPickId.value)) || null
 })
-// 选中那条在第几条轨道（越早写的越靠内圈）—— 这是"科学读数"，不是装饰
+// 选中那条在星座上排第几（沿骨架从头到尾数，和 3D 里的位置顺序一致）——
+// 这是"科学读数"，不是装饰；右侧列表是按时间倒序的，两者不能混
 const labPickOrbit = computed(() => {
   if (!labPick.value) return 0
-  return skyCell.value.stars.findIndex((s) => String(s.id) === String(labPick.value.id)) + 1
+  const order = [...skyCell.value.stars].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))
+  return order.findIndex((s) => String(s.id) === String(labPick.value.id)) + 1
 })
 // 进入 12 月默认选中"写得最长的那条"：一进来就有落点，侧栏也有明确的选中态
 function labAutoPick() {
+  starSayClose()
   if (!skyIsLab.value) {
     labPickId.value = null
     labHoverId.value = null
@@ -2606,6 +3099,7 @@ function labRevealRow(id) {
   })
 }
 function labPickIt(id) {
+  starSayClose()
   labPickId.value = id
   labRevealRow(id)
 }
@@ -2613,8 +3107,118 @@ function labOpenIt(id) {
   const s = skyCell.value.stars.find((x) => String(x.id) === String(id))
   if (s) openSkyStar(s)
 }
+
+/* ---- 长按一颗星：「AI 星语」 ----
+   为什么不是"按住就弹详情"：详情是重动作，而按住是一个很轻的意图 ——
+   "这颗星我想多看它一眼"。所以按住只让它说一句话：
+   先立刻给出正文首句（不让人对着空气等），再让 AI 用一句话说出这条记忆里
+   最舍不得的那个瞬间，回来了就替换掉。
+   ★ 松手只让公转继续，卡片留着 —— 不然 AI 还没回话卡就没了。 */
+const starSay = ref(null)
+// 同一条记忆说过的话记下来：反复按同一颗星不再花一次 AI 配额
+const starSayCache = new Map()
+let starSaySeq = 0
+let starSayTimer = 0
+const STAR_SAY_ASK =
+  '只依据这一条记忆，用不超过 28 个字说出里面最真实的一个细节，像在跟朋友提起那天。不要复述原文，不要提问。'
+
+function starSayClose() {
+  clearTimeout(starSayTimer)
+  starSayTimer = 0
+  starSaySeq++
+  starSay.value = null
+}
+function starSayOpen() {
+  const id = starSay.value?.id
+  starSayClose()
+  if (id == null) return
+  labOpenIt(id)
+}
+async function labHoldIt(ev) {
+  const s = skyCell.value.stars.find((x) => String(x.id) === String(ev.id))
+  if (!s) return
+  clearTimeout(starSayTimer)
+  const seq = ++starSaySeq
+  // 贴边的星会把卡片推出画面：宁可偏离那颗星一点，也要整张读得到
+  const x = Math.min(Math.max(ev.x, 132), Math.max(132, ev.w - 132))
+  const y = Math.min(Math.max(ev.y, 150), Math.max(150, ev.h - 18))
+  // 卡片被夹回画布内时，牵引线跟着偏移到那颗星的位置（±76px 以内，别跑出卡片）
+  const tail = Math.max(-76, Math.min(76, ev.x - x))
+  starSay.value = {
+    id: s.id,
+    x,
+    y,
+    tail,
+    title: s.title || s.md,
+    text: '',
+    local: s.snippet || '',
+    err: false,
+  }
+  // 20 秒自动收：赖着不走的浮层比没有更烦
+  starSayTimer = setTimeout(() => {
+    if (seq === starSaySeq) starSay.value = null
+  }, 20000)
+  const cached = starSayCache.get(String(s.id))
+  if (cached) {
+    starSay.value.text = cached
+    return
+  }
+  // AI 权限关着就别去打扰服务端：正文首句本身就够"它说了一句"
+  if (aiPermReady.value && aiPerm.value.reply === false) {
+    starSay.value.err = true
+    return
+  }
+  try {
+    // focusId：服务端只读这一条（不检索、不补近况），回答才真的是"这颗星说的"
+    const r = await cloudApi.askMemory({
+      q: STAR_SAY_ASK,
+      history: [],
+      prevIds: [s.id],
+      focusId: s.id,
+    })
+    if (seq !== starSaySeq || !starSay.value) return
+    const line = String(r?.answer || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 64)
+    // 只有真的走了 AI 才换掉首句：降级返回的是候选列表，直接显示会很怪
+    if (r?.ai && line) {
+      starSayCache.set(String(s.id), line)
+      starSay.value.text = line
+    } else {
+      starSay.value.err = true
+    }
+  } catch (e) {
+    if (seq === starSaySeq && starSay.value) starSay.value.err = true
+  }
+}
 // 月份/年份一变，选中态要跟着重新落点（否则会指到别的月的 id 上）
-watch([skyMonth, skyYear], labAutoPick)
+watch([skyMonth, skyYear], () => {
+  // 换月/换年：上一份「月读」说的是别的月份，不能还挂在那儿
+  skyAiRes.value = null
+  skyAiErr.value = ''
+  labAutoPick()
+})
+
+// 记忆增删后：选中/悬停的那条如果已经不在了，就重新落到当月主角上。
+// 不做这一步，删掉一条之后底栏还会念着旧标题，右侧也没有任何一行是"选中"，
+// 看起来就像 3D 里亮错了地方。
+watch(
+  () => skyCell.value.stars.map((s) => String(s.id)).join(','),
+  () => {
+    if (!skyIsLab.value) return
+    const list = skyCell.value.stars
+    if (!list.length) {
+      labPickId.value = null
+      labHoverId.value = null
+      return
+    }
+    if (!list.some((s) => String(s.id) === String(labPickId.value))) labAutoPick()
+    if (labHoverId.value != null && !list.some((s) => String(s.id) === String(labHoverId.value))) {
+      labHoverId.value = null
+    }
+  },
+)
 
 // ---- 问拾光（AI 记忆问答） ----
 // 这是「搜索」的另一种问法：搜不到关键词时，人其实想说的是"你帮我想想"。
@@ -2630,6 +3234,9 @@ const askHistory = ref([])
 const ASK_SAMPLES = ['我最近在忙什么？', '我写过哪些关于吃的事？', '去年这个时候我在做什么？']
 // 当前是第几问（模板里直接算会触发静态检查的误报，提到 computed 更清楚）
 const askTurn = computed(() => askHistory.value.filter((h) => h.role === 'user').length)
+// ★ 限定月份（'YYYY-MM'）：星空里的「问这个月」用。留空 = 全库检索。
+//   为什么不让问题自己说"12 月"：月份是元数据、正文里没人写，检索抓不到（实测 7 条只捞到 2 条）。
+const askMonth = ref('')
 
 function openAsk() {
   // 权限关着时按钮本来就是灰的，这里再挡一次（键盘 Enter / 老的常驻按钮都可能绕过）
@@ -2642,6 +3249,8 @@ function openAsk() {
   askResult.value = null
   askErr.value = ''
   askHistory.value = []
+  // 从星空进来的「问这个月」要带上限定；从别处打开就是全库
+  askMonth.value = ''
 }
 function closeAsk() {
   // 正在录音时关面板：只丢录音，不要把半句话送去识别再弹一个结果出来
@@ -2701,11 +3310,15 @@ async function doAsk() {
   let final = null
   try {
     // 流式：首字几百毫秒就出来，不用盯着三个点。done 事件里带着引用和降级信息。
-    await callStream('memory/ask/stream', { q, history: askHistory.value, prevIds }, (ev) => {
+    await callStream(
+      'memory/ask/stream',
+      { q, history: askHistory.value, prevIds, month: askMonth.value || undefined },
+      (ev) => {
       if (seq !== askSeq) return
-      if (typeof ev.t === 'string') askStreamText.value += ev.t
-      if (ev.done) final = ev
-    })
+        if (typeof ev.t === 'string') askStreamText.value += ev.t
+        if (ev.done) final = ev
+      },
+    )
     if (seq !== askSeq) return
     if (!final) throw new Error('流式回答中断了')
     finishAsk(final, q)
@@ -2714,7 +3327,12 @@ async function doAsk() {
     // 流式不可用（老服务端 / 代理把 SSE 攒成一整块 / 网络抖动）→ 退回一次性请求，
     // 功能必须还能用，只是没有"打字机"效果。
     try {
-      const r = await cloudApi.askMemory({ q, history: askHistory.value, prevIds })
+      const r = await cloudApi.askMemory({
+        q,
+        history: askHistory.value,
+        prevIds,
+        month: askMonth.value || undefined,
+      })
       if (seq !== askSeq) return
       finishAsk(r, q)
     } catch (e2) {
@@ -3734,13 +4352,17 @@ const weeklyOpen = ref(false)
 const weeklyLoading = ref(false)
 const weeklyErr = ref('')
 const weekly = ref(null)
+// ★★ 从某个月的星图里点进来时必须把月份带过去：否则后端按"最近七天"数，
+//    站在 11 月的星图上（右侧写着 5 条）却告诉你"这七天写了 4 条"，
+//    那 4 条是 12 月的，用户只会觉得是 bug。空字符串 = 全年视图 = 真的看最近七天。
+const weeklyScope = ref('')
 let weeklySeq = 0
 async function loadWeekly() {
   const seq = ++weeklySeq
   weeklyLoading.value = true
   weeklyErr.value = ''
   try {
-    const r = await cloudApi.weeklyReview()
+    const r = await cloudApi.weeklyReview(weeklyScope.value ? { month: weeklyScope.value } : {})
     if (seq === weeklySeq) weekly.value = r
   } catch (e) {
     if (seq === weeklySeq) weeklyErr.value = e.message || '回顾没攒出来，稍后再试'
@@ -3748,7 +4370,9 @@ async function loadWeekly() {
     if (seq === weeklySeq) weeklyLoading.value = false
   }
 }
-function openWeekly() {
+function openWeekly(ym = '') {
+  weeklyScope.value = ym || ''
+  weekly.value = null
   weeklyOpen.value = true
   loadWeekly()
 }
@@ -5288,8 +5912,39 @@ async function doRemove() {
   padding: 16px;
   background: rgba(24, 20, 40, 0.5);
   backdrop-filter: blur(3px);
+  /* 弹层内滚不动时也不要把 overscroll 传给根元素（会触发浏览器的滑动后退） */
+  overscroll-behavior: contain;
+}
+
+/* ★★ 「星空铺满屏幕」：坐火箭上来之后，星空不该还缩在一张卡片里。
+   12 个月都铺满 —— 实测 SVG 星座放大到整屏也不空（轨道环会把边缘撑住）。 */
+.sky-mask.mask-full {
+  padding: 0;
+  background: #0f0b1e;
+  backdrop-filter: none;
+}
+.sky-mask.mask-full .sky {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* 手机仍留一点边：全屏后右侧记忆栏没地方放，手指也没有"退出"的余地 */
+@media (max-width: 767.98px) {
+  .sky-mask.mask-full {
+    padding: 8px;
+    background: rgba(20, 16, 36, 0.72);
+    backdrop-filter: blur(3px);
+  }
+  .sky-mask.mask-full .sky {
+    width: 100%;
+    height: min(88vh, 780px);
+    border-radius: 16px;
+  }
 }
 .sky {
+  /* ★ AI 面板是 .sky 的绝对定位子元素 */
+  position: relative;
   width: min(920px, 100%);
   /* ★ 必须给确定高度：body / stage / svg 三层都是 flex:1，
      只写 max-height 时 svg 的 basis 是 0，会被压成 0 高（桌面上就是一整块空白） */
@@ -5298,6 +5953,7 @@ async function doRemove() {
   flex-direction: column;
   border-radius: 18px;
   overflow: hidden;
+  overscroll-behavior: contain;
   /* 外投影压住浮层，内描边跟项目里那些暖米色卡片接一下色 */
   box-shadow: 0 24px 60px rgba(16, 12, 32, 0.5), inset 0 0 0 1px rgba(255, 226, 180, 0.13);
   /* 夜空底色：偏暖的紫褐（跟项目里那套暖米 + 淡紫对齐），
@@ -5308,6 +5964,260 @@ async function doRemove() {
     linear-gradient(158deg, #1a142c, #171026 52%, #1e1633);
   color: #efe9ff;
 }
+/* ---- ✦ AI 星导：入口 + 面板 ----
+   面板是深色玻璃卡，位置贴着右上（避开顶部标题行和关闭按钮），
+   宽度上限 340 —— 再宽就压住右侧记忆栏了。 */
+.sky-ai-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 226, 180, 0.28);
+  background: rgba(255, 226, 180, 0.07);
+  color: #ffe2b4;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.sky-ai-btn b {
+  font-size: 12px;
+  line-height: 1;
+}
+/* 桌面把「星导」两个字带上，光一个 AI 太像装饰 */
+.sky-ai-btn .t-long {
+  margin-left: 1px;
+  letter-spacing: 0.06em;
+}
+/* 呼吸感只做光晕，不做 scale —— 常驻 scale 会把这块提成独立合成层，
+   周围文字跟着发虚。 */
+.sky-ai-btn:not(.on) {
+  animation: aiBtnGlow 3.6s ease-in-out infinite;
+}
+@keyframes aiBtnGlow {
+  0%, 100% { box-shadow: 0 0 0 rgba(255, 200, 130, 0); }
+  50% { box-shadow: 0 0 16px rgba(255, 200, 130, 0.3); }
+}
+.sky-ai-btn:hover,
+.sky-ai-btn.on {
+  background: rgba(255, 214, 150, 0.17);
+  border-color: rgba(255, 226, 180, 0.52);
+  box-shadow: 0 0 14px rgba(255, 200, 130, 0.24);
+}
+/* 面板打开时右栏整条退场：布局一点不动（visibility 不占位、不重排），
+   只是看不见 —— 露半截被压暗的列表比彻底藏起来更乱。 */
+.sky-side {
+  transition: opacity 0.18s ease;
+}
+.sky-side.ai-dim {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
+}
+.sky-ai {
+  position: absolute;
+  top: 62px;
+  right: 16px;
+  z-index: 5;
+  width: min(340px, calc(100% - 32px));
+  max-height: calc(100% - 110px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 13px 14px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 226, 180, 0.2);
+  /* ★ 必须是**实色**底：面板压在右侧记忆栏上，半透明的话栏里的标题会透出来
+     （实测 0.976 的渐变仍然看得见字，像一块脏玻璃）。 */
+  background-color: #241c3c;
+  background-image: linear-gradient(160deg, #2b2247 0%, #211a35 100%);
+  box-shadow: 0 18px 44px rgba(8, 5, 18, 0.58), inset 0 1px 0 rgba(255, 232, 190, 0.08);
+  color: #efe9ff;
+  cursor: default;
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #ffe2b4;
+}
+.ai-x {
+  width: 22px;
+  height: 22px;
+  margin-right: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(239, 233, 255, 0.55);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ai-x:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffe2b4;
+}
+/* ★ 必须写成 `.sky-ai .ai-lead`：文件后面「问拾光」弹窗里还有一份 `.ai-lead`
+   （浅色底、深褐字 #5c4f45），同权重靠后生效，会把这块压成几乎看不见的暗字。 */
+.sky-ai .ai-lead {
+  margin: 0 0 9px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: rgba(239, 233, 255, 0.8);
+}
+.ai-act {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 7px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.045);
+  color: #efe9ff;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+.ai-act:hover {
+  background: rgba(255, 214, 150, 0.12);
+  border-color: rgba(255, 226, 180, 0.34);
+}
+.ai-act b {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffe2b4;
+}
+.ai-act span {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: rgba(239, 233, 255, 0.68);
+}
+.ai-tip {
+  margin: 9px 0 0;
+  padding-top: 9px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+  line-height: 1.65;
+  color: rgba(239, 233, 255, 0.62);
+}
+.ai-tip b {
+  color: rgba(255, 226, 180, 0.85);
+  font-weight: 600;
+}
+.ai-busy {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 14px 2px;
+  font-size: 12px;
+  color: rgba(239, 233, 255, 0.66);
+}
+.ai-title {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #ffe9c6;
+}
+.ai-text {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  line-height: 1.78;
+  color: rgba(239, 233, 255, 0.86);
+  white-space: pre-wrap;
+}
+.ai-pick {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 214, 150, 0.28);
+  background: rgba(255, 214, 150, 0.09);
+  color: #efe9ff;
+  cursor: pointer;
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+.ai-pick:hover {
+  background: rgba(255, 214, 150, 0.17);
+  box-shadow: 0 0 16px rgba(255, 200, 130, 0.18);
+}
+.ai-pick i {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  font-style: normal;
+  letter-spacing: 0.08em;
+  color: rgba(255, 226, 180, 0.72);
+}
+.ai-pick b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.ai-pick span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(239, 233, 255, 0.56);
+}
+.ai-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  font-size: 10.5px;
+  color: rgba(239, 233, 255, 0.45);
+}
+.ai-foot button {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: rgba(239, 233, 255, 0.7);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ai-foot button:hover {
+  border-color: rgba(255, 226, 180, 0.4);
+  color: #ffe2b4;
+}
+.ai-err {
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(255, 110, 110, 0.12);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #ffc9c2;
+}
+.ai-more {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: transparent;
+  color: rgba(239, 233, 255, 0.78);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ai-more:hover {
+  border-color: rgba(255, 226, 180, 0.44);
+  color: #ffe2b4;
+}
+
 .sky-head {
   display: flex;
   align-items: center;
@@ -5512,7 +6422,121 @@ async function doRemove() {
 }
 
 /* ===== 12 月 · 粒子实验室模式（只在 .sky.lab 下生效，其余月份完全不受影响） ===== */
+/* ★ 三维舞台要"进得去"：12 月的弹层比矢量星图那套更宽更高 ——
+   同样的 920×760 里，多出来的月份条 + 右侧栏会把画布挤到 660 宽，
+   恒星只有 28px，整幅像一张缩略图。放宽到 1180 之后画布约 920 宽，
+   恒星接近参考图里的体量，星座也铺得开。 */
+.sky.lab {
+  width: min(1180px, 100%);
+  height: min(90vh, 820px);
+}
 /* 星座标签浮在画布上方，不占布局：3D 场景要铺满整块舞台 */
+.sky-stage.lab-mode {
+  /* ★ 触摸拖动只属于星座：不交给浏览器判成"滚动/滑动后退" */
+  touch-action: none;
+}
+
+/* ★ 长按恒星弹出的「星语」卡。整体 pointer-events:none —— 盖在画布上却不拦
+   鼠标，否则按住一颗星再想拖星座时会被这张卡吃掉按键；只有按钮可点。
+   位置由 script 夹在舞台内，卡片底端用小细线连回那颗星。 */
+.star-say {
+  position: absolute;
+  z-index: 7;
+  max-width: 224px;
+  padding: 11px 13px 10px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 214, 150, 0.26);
+  background: linear-gradient(180deg, rgba(32, 25, 47, 0.9), rgba(15, 11, 24, 0.93));
+  box-shadow:
+    0 16px 34px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 229, 190, 0.08);
+  color: #f6ecdc;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 22px));
+  animation: ssIn 0.22s ease-out backwards;
+}
+.star-say::after {
+  content: '';
+  position: absolute;
+  /* 卡片被夹到画布边缘时，牵引线要跟着那颗星偏移（否则线指在半空中） */
+  left: calc(50% + var(--ss-tail, 0px));
+  top: 100%;
+  width: 1px;
+  height: 22px;
+  background: linear-gradient(rgba(255, 214, 150, 0.5), rgba(255, 214, 150, 0));
+}
+.ss-title {
+  margin: 0 0 5px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #ffd9a2;
+  /* 标题只留一行：卡片是"一句话"，标题长了就抢戏 */
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ss-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+.ss-dim {
+  color: rgba(238, 229, 214, 0.68);
+}
+.ss-dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.ss-dots b {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(255, 214, 150, 0.85);
+  animation: ssDot 1.1s ease-in-out infinite;
+}
+.ss-dots b:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.ss-dots b:nth-child(3) {
+  animation-delay: 0.32s;
+}
+.ss-open {
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 214, 150, 0.32);
+  background: rgba(255, 214, 150, 0.1);
+  color: #ffd9a2;
+  font-size: 12px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.ss-open:hover {
+  background: rgba(255, 214, 150, 0.18);
+}
+@keyframes ssIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% - 8px)) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, calc(-100% - 22px)) scale(1);
+  }
+}
+@keyframes ssDot {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 .sky-stage.lab-mode .sky-zodiac {
   position: absolute;
   top: 0;
@@ -6332,6 +7356,27 @@ html[data-motion='low'] .sky-svg .sky-mist {
 }
 .sky-foot span {
   color: rgba(226, 220, 250, 0.62);
+}
+/* 底部常驻的 AI 引子：不是提示文字，是能点的按钮 */
+.sky-ai-nudge {
+  flex: 0 0 auto;
+  align-self: center;
+  margin-left: auto;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 214, 150, 0.34);
+  background: rgba(255, 214, 150, 0.1);
+  color: #ffe2b4;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+.sky-ai-nudge:hover {
+  background: rgba(255, 214, 150, 0.2);
+  border-color: rgba(255, 226, 180, 0.6);
 }
 
 .entry-card {
@@ -7604,8 +8649,16 @@ html[data-motion='low'] .sky-svg .sky-mist {
   bottom: 0;
   z-index: 3;
   margin-top: auto;
+  /* ★★ 本项目没有全局 box-sizing（.dialog 的 width 是内容宽）。负 margin 抵消
+     .dialog 的左右 padding 后，若这里仍是 content-box，背景宽会变成"父宽+40"，
+     右边 40px 被 .dialog 的 overflow 裁掉 → 底栏只盖住半屏，两侧露出字段文字
+     （用户截图：白条盖住"请添加与记忆有关的视频"的中间，两边透出来）。 */
+  box-sizing: border-box;
   margin-inline: -20px; /* 抵消 .dialog 的左右 padding，背景铺满 */
-  margin-bottom: -18px; /* 抵消底部 padding，真正贴住底边 */
+  /* ★ 不留负 margin-bottom：那会让底栏上沿比内容末尾高 18px，滚到底时
+     最后一行（视频/音频字段）永远被压住。改成让 .dialog 自己的
+     padding-bottom 变成底栏下方的同色留白，滚到底也一行不遮。 */
+  margin-bottom: 0;
   padding: 10px 20px 18px;
   background: #fffdfb;
   box-shadow: 0 -10px 18px rgba(60, 45, 35, 0.06);
@@ -8631,10 +9684,11 @@ html[data-motion='low'] .sky-svg .sky-mist {
   }
 
   /* ★ 底层粘贴规则见上方全局 .dialog-actions；手机端只是把抵消量换成 16px 的 padding
-     和底部安全区（刘海屏/手势条），其余保持一致。 */
+     和底部安全区（刘海屏/手势条），其余保持一致（含 box-sizing 与不留负 margin）。 */
   .dialog-actions {
+    box-sizing: border-box;
     margin-inline: -16px;
-    margin-bottom: calc(-14px - env(safe-area-inset-bottom));
+    margin-bottom: 0;
     padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
   }
 
@@ -8704,19 +9758,43 @@ html[data-motion='low'] .sky-svg .sky-mist {
     min-width: 0;
     order: 1;
   }
-  .sky-mode {
+  /* ★ 手机上头部是 flex-wrap + order 排的：新加的 AI 按钮不写 order 就是 0，
+     会排到标题**前面**去（实测直接贴在左边缘）。 */
+  .sky-ai-btn {
     order: 2;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  /* 手机上只留「✦ AI」，两个字挤不出位置 */
+  .sky-ai-btn .t-long {
+    display: none;
+  }
+  .sky-ai-nudge {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 10.5px;
+  }
+  .sky-mode {
+    order: 3;
     padding: 5px 10px;
     font-size: 11px;
   }
   .sky-x {
-    order: 3;
+    order: 4;
     width: 34px;
     height: 34px;
   }
   .sky-years {
-    order: 4;
+    order: 5;
     flex: 1 1 100%;
+  }
+  /* 手机上面板几乎占满卡片，高度跟着视口走（卡片的 height:auto，百分比 max-height 会算错） */
+  .sky-ai {
+    top: 56px;
+    right: 10px;
+    width: calc(100% - 20px);
+    max-height: 68vh;
   }
   /* 全年星图：手机 3 列 × 4 行，一格 106px 正好放得下星座缩略 */
   .sky-ov {
@@ -8967,5 +10045,15 @@ html[data-motion='low'] .sky-svg .sky-mist {
     min-height: 30px;
     padding: 5px 12px;
   }
+}
+</style>
+
+<style>
+/* 星空弹层打开期间（html.sky-lock）禁掉纵向/横向 overscroll：
+   触控板双指横滑本来会触发浏览器"后退"，在星图上拖星座时一划就退回欢迎页。
+   只在这个弹层开着时生效，其他页面不受影响。 */
+html.sky-lock,
+html.sky-lock body {
+  overscroll-behavior: none;
 }
 </style>
