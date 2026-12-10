@@ -1041,6 +1041,17 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
      这里：海报退成 124px 顶部装饰条、四张卡回到文档流竖排、卡内不再内部滚动。
    ★ 卡片内容是自适应的（card-body 本来就能滚动），改成 auto 高度后自然撑开。
    ============================================================================ */
+/* ============================================================================
+   ★ 2026-12-10 手机端重排（只作用于 ≤767.98 / 竖屏平板，PC 完全不受影响）
+   桌面那四张白卡的插图是烘焙在背景里的，所以卡内留了大量"让位"用的内框：
+   .vis-box 只有 62% 宽、.ai-row 只有 76% 宽还各自带圆角底色。手机上卡片本身
+   只有 314px 宽，这些内框再缩一圈就只剩两百来字宽 —— 结果就是每行都折成两句、
+   左右一大片空白，看着像"没排版"。
+   改法：卡内不再套内框，全部改成通栏的设置列表 —— 标题一行、说明一行、
+   选项/开关按行排，行与行之间用分隔线，危险操作单独做成一块浅红区域。
+   顺手把底部让给悬浮猫（它固定占住屏幕下方约 120px，原来只留 20px，
+   最后一张"数据管理"会被猫压住）。
+   ============================================================================ */
 @media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
   .privacy {
     overflow-x: hidden;
@@ -1066,12 +1077,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     position: static;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     width: 100%;
     height: auto;
     max-height: none;
     aspect-ratio: auto;
-    padding: 104px 10px calc(20px + env(safe-area-inset-bottom));
+    /* 92px 顶部装饰条；底部 120px 留给悬浮猫 + 底部安全区 */
+    padding: 92px 12px calc(120px + env(safe-area-inset-bottom));
   }
 
   /* 装饰条：只取插画底部一条（避开烤进去的标题），底边渐隐接入页面底色 */
@@ -1081,11 +1093,11 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     right: 0;
     top: 0;
     width: 100%;
-    height: 104px;
+    height: 92px;
     object-fit: cover;
     object-position: 50% 100%;
-    -webkit-mask-image: linear-gradient(180deg, #000 56%, transparent 100%);
-    mask-image: linear-gradient(180deg, #000 56%, transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
   }
 
   .pv-m-head {
@@ -1096,15 +1108,15 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     z-index: 2;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    height: 104px;
-    padding: 0 14px;
+    justify-content: flex-end;
+    gap: 2px;
+    height: 92px;
+    padding: 0 16px 12px;
     background: linear-gradient(
       90deg,
       rgba(253, 247, 239, 0.97) 0%,
-      rgba(253, 247, 239, 0.88) 46%,
-      rgba(253, 247, 239, 0.1) 82%,
+      rgba(253, 247, 239, 0.9) 50%,
+      rgba(253, 247, 239, 0.12) 84%,
       rgba(253, 247, 239, 0) 100%
     );
     pointer-events: none;
@@ -1112,9 +1124,10 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
   .pv-m-head h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 700;
-    letter-spacing: 3px;
+    letter-spacing: 2px;
+    line-height: 1.15;
     color: #57402f;
     font-family: 'Songti SC', 'STSong', 'SimSun', serif;
   }
@@ -1125,59 +1138,172 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     color: #967f6a;
   }
 
-  /* 四张白卡：回到流里、整宽、高度随内容 */
+  /* ---- 卡片：整宽、无内框，纯粹是"分组标题 + 列表" ---- */
   .pv-card {
     position: static;
     width: auto;
     height: auto;
-    padding: 12px;
-    border-radius: 14px;
-    background: rgba(255, 253, 250, 0.96);
-    box-shadow: 0 6px 18px rgba(120, 90, 60, 0.1);
+    padding: 14px 14px 10px;
+    border-radius: 16px;
+    background: rgba(255, 253, 250, 0.97);
+    box-shadow: 0 4px 14px rgba(120, 90, 60, 0.07);
     overflow: visible;
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
   }
 
   .card-head b {
-    font-size: 14.5px;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    color: #4a4038;
   }
 
   .card-desc {
+    margin: 3px 0 0;
     font-size: 11.5px;
-    line-height: 1.45;
+    line-height: 1.5;
+    text-align: left;
+    color: #9a8f83;
+    /* 避免最后一行只剩「人。」这种孤字 */
+    text-wrap: pretty;
   }
 
   .card-body {
+    margin-top: 4px;
+    gap: 0;
+    flex: none;
+    min-height: 0;
     overflow: visible;
   }
 
-  /* 可见性两选一：竖排，热区 48px 高 */
-  .vis-box {
-    gap: 6px;
+  /* 手机上卡内不滚动，渐隐蒙版和"向下滚动"提示都要去掉 */
+  .card-body.is-scroll {
+    -webkit-mask-image: none;
+    mask-image: none;
   }
 
-  .vis-row {
-    min-height: 44px;
-    padding: 8px 10px;
+  .card-more {
+    display: none;
+  }
+
+  /* ---- 卡1：默认可见性 = 两个可选卡片 ---- */
+  .vis-box {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
   }
 
   .vis-label {
-    font-size: 12.5px;
+    display: block;
+    margin: 8px 0 2px;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.2px;
+    color: #a89887;
+  }
+
+  .vis-row {
+    width: 100%;
+    min-height: 0;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border: 1px solid #efe3d6;
+    border-radius: 12px;
+    background: #fffdf9;
+  }
+
+  .vis-row.on {
+    border-color: #b9cdea;
+    background: #f5f9ff;
+    box-shadow: 0 0 0 2px rgba(74, 127, 212, 0.07);
+  }
+
+  .vis-dot {
+    width: 16px;
+    height: 16px;
+    margin-top: 0;
+    border-width: 1.5px;
+  }
+
+  .vis-row.on .vis-dot {
+    border-color: #4a7fd4;
+    background: radial-gradient(circle, #4a7fd4 0 42%, transparent 48%);
+  }
+
+  .vis-text {
+    gap: 1px;
   }
 
   .vis-text b {
     font-size: 13px;
+    line-height: 1.3;
   }
 
   .vis-text span {
-    font-size: 11px;
+    font-size: 10.5px;
+    line-height: 1.4;
   }
 
-  /* 开关：视觉缩到 34×19（原来 38×20 在竖屏里显得很抢眼），
-     热区用一层透明 ::before 往外扩，不影响布局（inset 负值不占位）。 */
+  /* ---- 卡2：AI 权限 = 分隔线列表，开关靠右 ---- */
+  .ai-row {
+    width: 100%;
+    margin: 0;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 0;
+    border-radius: 0;
+    background: none;
+    border-top: 1px solid rgba(228, 209, 190, 0.6);
+  }
+
+  .ai-row:first-child {
+    border-top: 0;
+  }
+
+  .ai-ico {
+    width: 14px;
+    height: 14px;
+    margin-top: 0;
+    border-radius: 4px;
+  }
+
+  .ai-text {
+    flex: 1;
+    min-width: 0;
+    gap: 1px;
+  }
+
+  .ai-text b {
+    font-size: 12.5px;
+    line-height: 1.35;
+  }
+
+  .ai-text span {
+    font-size: 10.5px;
+    line-height: 1.45;
+    color: #a1948a;
+  }
+
+  /* 开关：视觉 36×20，热区用透明 ::before 外扩（inset 负值不占布局） */
   .ai-row .sw {
     position: relative;
-    width: 34px;
-    height: 19px;
+    width: 36px;
+    height: 20px;
+    margin-top: 0;
+    align-self: center;
   }
 
   .ai-row .sw::before {
@@ -1189,90 +1315,66 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   .ai-row .sw::after {
     top: 2px;
     left: 2px;
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
   }
 
   .ai-row .sw.on::after {
-    left: 17px;
+    left: 18px;
   }
 
-  /* 桌面卡片里的字是居中的（为了对准烘焙的白卡），竖屏通栏后居中很难读 */
-  .pv-card,
-  .card-head,
-  .card-desc {
-    text-align: left;
-  }
-
-  /* 两个可见性选项从"并排各半"改成"上下整宽"，否则每行只有 200px 宽、
-     标题被折成两行（实测「新建记忆的默认可见性」断成 3 行） */
-  .vis-box {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .vis-row {
-    width: 100%;
-  }
-
-  .ai-row {
-    min-height: 44px;
-    gap: 8px;
-  }
-
-  .ai-text b {
-    font-size: 13px;
-  }
-
-  .ai-text span {
-    font-size: 10.5px;
-  }
-
-  /* ai-text 不设 min-width:0 的话，长文案会顶到开关下面（实测「允许 AI 读取我的记忆」
-     压到开关上）；这里让文字占剩余宽度并允许换行 */
-  .ai-text {
-    flex: 1;
-    min-width: 0;
-  }
-
-  /* 分享管理里的操作按钮 */
-  .sh-act {
-    min-height: 30px;
-    padding: 0 9px;
-    font-size: 11.5px;
+  /* ---- 卡3：分享管理 = 分段控件 + 列表 ---- */
+  .sh-tabs {
+    display: flex;
+    justify-content: flex-start;
+    gap: 4px;
+    margin: 10px 0 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: #f4ece1;
   }
 
   .sh-tab {
-    min-height: 32px;
-    font-size: 13px;
+    flex: 1;
+    min-height: 30px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 8px;
+    font-size: 11.5px;
+    color: #8d8073;
+    text-align: center;
   }
 
-  .dm-row,
-  .dm-del {
-    min-height: 48px;
+  .sh-tab.on {
+    background: #fffdfa;
+    color: #b5674f;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(120, 90, 60, 0.12);
   }
 
-  /* ---- 手机端细化（PC 不受影响）----
-     ① 分享条目原来是「缩略图 + 三行小字 + 生效中 + 竖排图文按钮」挤在一行，
-        390 宽下正文被压成一行三个字，按钮里的"复制链接"竖着写字；
-        改成两行网格：第一行 图 | 文字 | 状态，第二行 两个按钮横排；
-     ② 标题下面的「我的第 3 座岛 · 日期 分享于 日期」太长，手机上只留一行并省略号。 */
   .sh-row {
     display: grid;
-    grid-template-columns: 40px minmax(0, 1fr) auto;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
     grid-template-areas:
       'thumb meta pill'
       'acts acts acts';
     align-items: center;
-    gap: 6px 8px;
-    padding: 8px;
+    gap: 7px 10px;
+    padding: 10px 0;
+    border-radius: 0;
+    background: none;
+    border-top: 1px solid rgba(228, 209, 190, 0.6);
+  }
+
+  .sh-row:first-child {
+    border-top: 0;
   }
 
   .sh-thumb {
     grid-area: thumb;
-    width: 40px;
-    height: 40px;
-    border-radius: 8px;
+    width: 44px;
+    height: 44px;
+    border-radius: 9px;
   }
 
   .sh-meta {
@@ -1281,7 +1383,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   }
 
   .sh-meta b {
-    font-size: 13px;
+    font-size: 12.5px;
     line-height: 1.3;
   }
 
@@ -1300,9 +1402,9 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 
   .sh-pill {
     grid-area: pill;
-    align-self: start;
+    align-self: center;
     padding: 2px 7px;
-    font-size: 10.5px;
+    font-size: 10px;
   }
 
   .sh-acts {
@@ -1317,11 +1419,18 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     flex-direction: row;
     gap: 3px;
     min-height: 26px;
-    padding: 0 8px;
-    border: 1px solid rgba(228, 191, 164, 0.7);
-    border-radius: 7px;
+    padding: 0 9px;
+    border: 1px solid #ecdccd;
+    border-radius: 8px;
+    background: #fffdfa;
     font-size: 11px;
     white-space: nowrap;
+  }
+
+  .sh-act.danger {
+    color: #c26a5c;
+    border-color: #f2d5ce;
+    background: #fffafa;
   }
 
   .sh-act svg {
@@ -1329,23 +1438,30 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     height: 12px;
   }
 
-  .sh-tabs {
-    gap: 12px;
-    margin-top: 10px;
-  }
-
-  .sh-tab {
-    min-height: 28px;
+  .card-empty {
+    margin: 18px 0 10px;
     font-size: 12px;
   }
 
-  .card-head b {
-    font-size: 13.5px;
+  /* ---- 卡4：数据管理 ---- */
+  .dm-row {
+    min-height: 0;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 9px;
+    padding: 11px 0;
+    border-radius: 0;
+    background: none;
+    border-top: 1px solid rgba(228, 209, 190, 0.6);
   }
 
-  .dm-row,
-  .dm-del {
-    min-height: 42px;
+  .dm-row:first-child {
+    border-top: 0;
+  }
+
+  .dm-text {
+    flex: 1 1 auto;
+    gap: 1px;
   }
 
   .dm-text b {
@@ -1357,8 +1473,74 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
     line-height: 1.45;
   }
 
-  .pv-card {
+  /* 危险操作单独成块，和上面的列表拉开距离。
+     这里用网格：第一行「图标 + 标题 + 删除按钮」，第二行警告语通栏铺满 ——
+     原来三者挤在一行，警告被压成「请谨慎操／作」两截，读起来像错字。 */
+  .dm-row-danger {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 9px;
+    margin-top: 8px;
     padding: 11px 12px;
+    border: 0;
+    border-radius: 11px;
+    background: #fdecec;
+  }
+
+  .dm-row-danger > svg {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    align-self: center;
+    margin: 0;
+  }
+
+  .dm-row-danger .dm-text {
+    display: contents;
+  }
+
+  .dm-row-danger .dm-text b {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 12.5px;
+  }
+
+  .dm-row-danger .dm-text span {
+    grid-column: 2 / 4;
+    grid-row: 2;
+    font-size: 10.5px;
+    line-height: 1.4;
+  }
+
+  .dm-row-danger .dm-del {
+    grid-column: 3;
+    grid-row: 1;
+    margin-left: 0;
+  }
+
+  .dm-del {
+    flex: none;
+    min-height: 0;
+    height: 28px;
+    margin-left: 6px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 11px;
+  }
+
+  /* 提示条：手机上固定到悬浮猫上方，不遮住内容区中间 */
+  .pv-tip {
+    position: fixed;
+    left: 50%;
+    top: auto;
+    bottom: calc(126px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 64px);
+    padding: 7px 14px;
+    font-size: 12px;
+    white-space: normal;
+    text-align: center;
   }
 }
+
 </style>
