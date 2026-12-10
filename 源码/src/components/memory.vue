@@ -10046,6 +10046,141 @@ html[data-motion='low'] .sky-svg .sky-mist {
     padding: 5px 12px;
   }
 }
+
+/* ============================================================================
+   手机端细化（PC 一律不受影响）：这一页在 390 宽上最乱的是顶部三行
+   ——「共 14 条记忆」自己一行、两个胶囊按钮一行、「去写一篇日记」再一行，
+   下面还有四条筛选占两行。这里压到两行：计数 + 一行三个按钮；筛选缩成 28px。
+   ============================================================================ */
+@media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
+  /* 搜索胶囊 38 → 32，和筛选条同高 */
+  .search-pill {
+    height: 32px;
+    padding: 0 4px 0 11px;
+  }
+
+  .search-pill .ico {
+    width: 15px;
+    height: 15px;
+  }
+
+  .ask-btn,
+  .search-go {
+    width: 24px;
+    height: 24px;
+  }
+
+  .filter-wrap,
+  .filter-btn {
+    height: 28px;
+  }
+
+  .filter-btn {
+    padding: 0 6px;
+    gap: 2px;
+    font-size: 11px;
+  }
+
+  .filter-btn .ico {
+    width: 11px;
+    height: 11px;
+  }
+
+  /* 四条筛选压到一行（390 宽扣掉边栏后 334）：
+     去掉每条前面的装饰图标（保留右侧的"可展开"小箭头，不然看不出是下拉），
+     字 11px、内边距 6px —— 四个加起来 ≈ 300，正好一行。 */
+  .filter-btn > .ico:not(.chevron) {
+    display: none;
+  }
+
+  .filter-wrap {
+    flex: 0 1 auto;
+  }
+
+  /* 年度/那年今日卡的字原来跟正文一样大，手机上比卡片标题还抢眼 */
+  .otd-title {
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .otd-tag {
+    margin-bottom: 2px;
+    font-size: 10.5px;
+  }
+
+  .otd-snippet {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  /* 「共 N 条记忆」独占一行，三个按钮挤到下一行并均分 */
+  .body-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 6px;
+  }
+
+  .body-count {
+    flex: 1 1 100%;
+    font-size: 11.5px;
+    letter-spacing: 0.4px;
+  }
+
+  .bh-right {
+    flex: 1 1 100%;
+    gap: 5px;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+
+  .weekly-btn,
+  .sky-btn,
+  .add-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 28px;
+    padding: 0 6px;
+    gap: 3px;
+    justify-content: center;
+    font-size: 11px;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+
+  .weekly-btn-ic,
+  .sky-btn-ic {
+    font-size: 11px;
+  }
+
+  .add-btn .ico {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* 卡片底部那排（详情 → / 修改 / 隐私 / 删除）挤在一行，字号再小一档 */
+  .entry-actions {
+    gap: 6px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .entry-actions button {
+    min-height: 24px;
+    padding: 0;
+    font-size: 10.5px;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+
+  .entry-detail-btn {
+    font-size: 10.5px;
+  }
+
+  .body-panel {
+    padding: 7px;
+  }
+}
 </style>
 
 <style>

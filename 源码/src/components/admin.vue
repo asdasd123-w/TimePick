@@ -227,6 +227,14 @@
               <!-- 微信扫码免注册的账号单独一类: 它们没有手机号密码, 只有微信身份 -->
               <button class="user-role-tab" :class="{ on: userRoleFilter === 'wechat' }" type="button" @click="userRoleFilter = 'wechat'">微信用户 ({{ userList.filter(u => u.is_wechat).length }})</button>
             </div>
+            <!-- ★ 手机上四个圆角胶囊会各自竖排成三条字（「管理员 (3)」竖着写），
+                 屏宽 390 根本放不下。手机上收成下拉框，PC 仍然用上面的胶囊。 -->
+            <select v-model="userRoleFilter" class="user-role-select" aria-label="按角色筛选用户">
+              <option value="all">全部（{{ userList.length }}）</option>
+              <option value="admin">管理员（{{ userList.filter((u) => u.role).length }}）</option>
+              <option value="normal">普通用户（{{ userList.filter((u) => !u.role && !u.is_wechat).length }}）</option>
+              <option value="wechat">微信用户（{{ userList.filter((u) => u.is_wechat).length }}）</option>
+            </select>
             <div class="panel-list">
               <div v-for="item in filteredUsers" :key="item.id" class="panel-item">
                 <div class="item-head">
@@ -1538,6 +1546,11 @@ onMounted(() => {
   border-color: #f0917c;
 }
 
+/* 只在手机断点里显示的替代控件（PC 上一律不渲染） */
+.user-role-select {
+  display: none;
+}
+
 .panel-select {
   padding: 6px 12px;
   border: 1px solid #eadfd2;
@@ -2571,6 +2584,131 @@ onMounted(() => {
     display: block;
     overflow-x: auto;
     white-space: nowrap;
+  }
+
+  /* ------------------------------------------------------------------------
+     手机端细调（PC 不受影响）：这一屏全是"手指点的小按钮"，桌面尺寸搬下来
+     会比正文还大，一屏只放得下两条反馈。整体再收一档，并把能同行的都挤回一行。
+     ------------------------------------------------------------------------ */
+  .admin-head b {
+    font-size: 15.5px;
+    letter-spacing: 0;
+  }
+
+  .admin-tab {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+
+  .panel-filter {
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .panel-select {
+    min-height: 30px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 12px;
+  }
+
+  .panel-filter .item-input.search {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 30px;
+    font-size: 12px;
+  }
+
+  /* 用户角色四个胶囊 → 下拉（模板里另有一个 .user-role-select） */
+  .user-role-tabs {
+    display: none;
+  }
+
+  .user-role-select {
+    display: block;
+    width: 100%;
+    min-height: 32px;
+    margin-bottom: 8px;
+    padding: 0 10px;
+    border: 1px solid #eadfd2;
+    border-radius: 8px;
+    background: #fff;
+    color: #4a3f37;
+    font-size: 13px;
+    outline: none;
+  }
+
+  /* 「状态 + 回复 + 发送 + 删除」四件必须同一行：默认 min-width:120px 会把删除挤下去 */
+  .item-actions {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .item-select {
+    flex: none;
+    width: 72px;
+    min-height: 28px;
+    padding: 0 2px;
+    border-radius: 7px;
+    font-size: 11px;
+  }
+
+  .item-input {
+    flex: 1 1 56px;
+    min-width: 0;
+    min-height: 28px;
+    padding: 3px 6px;
+    border-radius: 7px;
+    font-size: 12px;
+  }
+
+  .item-btn {
+    flex: none;
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .item-head {
+    gap: 4px 6px;
+  }
+
+  .item-status {
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-size: 10px;
+  }
+
+  .item-content {
+    margin: 5px 0;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .item-pwd-row {
+    gap: 6px;
+  }
+
+  .item-pwd-label,
+  .item-pwd {
+    font-size: 10.5px;
+  }
+
+  /* 密码说明那句"已设置 · 出于安全不显示"在手机上会被截断，允许换行 */
+  .item-pwd {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.4;
+  }
+
+  .admin-card {
+    margin: 6px;
+    padding: 8px;
   }
 }
 </style>

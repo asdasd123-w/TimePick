@@ -1665,5 +1665,28 @@ const CAT_THOUGHTS = [
   }
 }
 
+/* 手机端细化：搜索框 38 → 32（这一页首屏要尽量多露半座岛），木牌字号跟着收一点 */
+@media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
+  .isle-search {
+    margin: 8px 10px 0;
+  }
+
+  .isle-search-input {
+    height: 32px;
+    padding: 0 34px 0 30px;
+    border-radius: 10px;
+  }
+
+  .isle-search-clear {
+    width: 24px;
+    height: 24px;
+  }
+
+  .isle-name {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
+}
+
 
 </style>

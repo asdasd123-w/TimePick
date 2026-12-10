@@ -327,6 +327,16 @@
             <span>♥</span>
           </section>
         </aside>
+
+        <!-- ★ 手机上「已经到广场的底部啦」必须真的在最末尾：桌面右栏是并排的，竖屏
+             整个 aside（推荐空间 / 热门标签 / 可能认识的人）折到信息流**下面**，
+             原来那句页脚夹在中间，看着像"到底了下面却还有内容"。
+             ★ 必须放在 .sq-wrap 里面（它是 .sq-body 的滚动内容）：放到外层就成了
+             常驻在滚动区下面的一条，滚动条一动它也不动。 -->
+        <footer class="sq-end sq-end-m">
+          <span class="paw">🐾</span>
+          <p>已经到广场的底部啦</p>
+        </footer>
       </div>
     </div>
 
@@ -2956,6 +2966,11 @@ button.p-avatar:hover {
   font-size: 15px;
 }
 
+/* 只在竖屏出现的"真·页脚"（桌面右栏并排，页脚留在信息流末尾就对了） */
+.sq-end-m {
+  display: none;
+}
+
 /* 可能认识的人 */
 .fr-row {
   display: flex;
@@ -4002,6 +4017,99 @@ button.p-avatar:hover {
   }
   .p-enter::after {
     font-size: 14px;
+  }
+}
+
+/* ============================================================================
+   手机端细化（PC 一律不受影响）
+   ① 时光胶囊那一条：图标 44px + 15px 长句 + 大按钮，390 宽下文字被迫折三行，
+      按钮比标题还显眼 —— 收成一整行能读的卡片；
+   ② 「已经到广场的底部啦」挪到真末尾（aside 折到下面之后），并给底部留出
+      一段余量 + 放开原生回弹，滚到底会"弹"一下，而不是硬撞住。
+   ============================================================================ */
+@media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
+  .sq-capsule {
+    gap: 9px;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+  }
+
+  .cap-icon {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 16px;
+  }
+
+  .cap-body b {
+    margin-bottom: 1px;
+    font-size: 13px;
+  }
+
+  .cap-line {
+    font-size: 12px;
+    line-height: 1.5;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .sq-capsule button {
+    min-height: 28px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  /* 信息流里那句页脚收起，改由 .sq-end-m 收尾 */
+  .sq-end:not(.sq-end-m) {
+    display: none;
+  }
+
+  .sq-end-m {
+    display: flex;
+    gap: 4px;
+    /* 底部让出悬浮猫 + 底部栏的高度，否则"到底啦"三个字被它们压住 */
+    padding: 14px 0 calc(70px + env(safe-area-inset-bottom));
+    color: #6f7b89;
+  }
+
+  .sq-end-m p {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.72);
+    font-size: 12px;
+  }
+
+  .sq-end-m .paw {
+    font-size: 15px;
+    opacity: 0.45;
+  }
+
+  /* 底部留出回弹余量：滚到最后还能往下拖一点，松手弹回来 */
+  .sq-wrap {
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .sq-body {
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 搜索条 38 → 32，和下面各类筛选条一个高度 */
+  .sq-m-search,
+  .sq-m-write {
+    height: 32px;
+  }
+
+  .sq-m-search {
+    padding: 0 11px;
+  }
+
+  .sq-m-write {
+    padding: 0 10px;
+    font-size: 12px;
   }
 }
 </style>

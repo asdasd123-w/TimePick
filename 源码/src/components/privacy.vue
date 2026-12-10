@@ -1251,5 +1251,114 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   .dm-del {
     min-height: 48px;
   }
+
+  /* ---- 手机端细化（PC 不受影响）----
+     ① 分享条目原来是「缩略图 + 三行小字 + 生效中 + 竖排图文按钮」挤在一行，
+        390 宽下正文被压成一行三个字，按钮里的"复制链接"竖着写字；
+        改成两行网格：第一行 图 | 文字 | 状态，第二行 两个按钮横排；
+     ② 标题下面的「我的第 3 座岛 · 日期 分享于 日期」太长，手机上只留一行并省略号。 */
+  .sh-row {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'thumb meta pill'
+      'acts acts acts';
+    align-items: center;
+    gap: 6px 8px;
+    padding: 8px;
+  }
+
+  .sh-thumb {
+    grid-area: thumb;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+  }
+
+  .sh-meta {
+    grid-area: meta;
+    gap: 0;
+  }
+
+  .sh-meta b {
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .sh-meta span {
+    font-size: 10.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 第二行那串"分享于 2026.11.15"和上一行的日期重复，手机上一律收起 */
+  .sh-meta span + span {
+    display: none;
+  }
+
+  .sh-pill {
+    grid-area: pill;
+    align-self: start;
+    padding: 2px 7px;
+    font-size: 10.5px;
+  }
+
+  .sh-acts {
+    grid-area: acts;
+    margin-left: 0;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+
+  /* 图标在字上面 + 竖排换行 = 竖着读，改成一行 */
+  .sh-act {
+    flex-direction: row;
+    gap: 3px;
+    min-height: 26px;
+    padding: 0 8px;
+    border: 1px solid rgba(228, 191, 164, 0.7);
+    border-radius: 7px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .sh-act svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .sh-tabs {
+    gap: 12px;
+    margin-top: 10px;
+  }
+
+  .sh-tab {
+    min-height: 28px;
+    font-size: 12px;
+  }
+
+  .card-head b {
+    font-size: 13.5px;
+  }
+
+  .dm-row,
+  .dm-del {
+    min-height: 42px;
+  }
+
+  .dm-text b {
+    font-size: 12.5px;
+  }
+
+  .dm-text span {
+    font-size: 10.5px;
+    line-height: 1.45;
+  }
+
+  .pv-card {
+    padding: 11px 12px;
+  }
 }
 </style>

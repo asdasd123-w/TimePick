@@ -898,5 +898,106 @@ onMounted(() => { loadHistory() })
     width: calc(100% - 48px);
     max-width: 340px;
   }
+
+  /* ---- 手机端细化（PC 不受影响）----
+     ① 「写下你的想法」和副标题并排时，标题被挤成两行（"写下你的想 / 法"），改竖排；
+     ② 四个类型胶囊必须同一行（原来的 13px 字 + 28px 内边距，第四个一定掉行）；
+     ③ 提交按钮原来比旁边的说明还大，收到 30px。 */
+  .fb-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  /* 「我的反馈 共 N 条」不需要拆两行：一行放得下就一行 */
+  .fb-list .fb-head {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .fb-head b {
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+
+  .fb-head span {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  .fb-types {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .fb-type {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 28px;
+    padding: 0 4px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .fb-text {
+    min-height: 92px;
+    padding: 7px 9px;
+    border-radius: 9px;
+  }
+
+  .fb-contact {
+    min-height: 32px;
+    padding: 4px 9px;
+    border-radius: 9px;
+  }
+
+  .fb-submit {
+    min-height: 30px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+
+  .fb-foot {
+    gap: 8px;
+  }
+
+  .fb-row-head {
+    gap: 5px;
+  }
+
+  .fb-status {
+    padding: 1px 6px;
+    font-size: 10.5px;
+  }
+
+  .fb-type-tag {
+    font-size: 11px;
+  }
+
+  .fb-date {
+    font-size: 10.5px;
+  }
+
+  .fb-del {
+    padding: 0 4px;
+    font-size: 15px;
+  }
+
+  .fb-reply-input {
+    min-height: 32px;
+    font-size: 16px;
+  }
+
+  .fb-reply-btn {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .fb-zone {
+    gap: 7px;
+    padding: 10px 11px;
+  }
 }
 </style>

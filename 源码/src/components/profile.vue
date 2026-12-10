@@ -2357,4 +2357,194 @@ onMounted(() => { loadData() })
     min-height: 44px;
   }
 }
+
+/* ============================================================================
+   手机端细化（只在这里收尺寸，PC 一律不受影响）
+   ① 右上角那颗"蓝色大圆"其实是 .switch：上面那条 44px 热区是用
+      padding:12px + margin:-12px 撑出来的，可 .switch 的胶囊是背景画的，
+      padding 把可见胶囊一起撑成 58×42。改成透明伪元素做热区，视觉回到 34×18。
+   ② 空间偏好里「上传音乐 / 动态效果 / 暖色冷色 / 界面字号」四行，按钮和下拉
+      在 390px 宽的屏上比旁边的字还抢眼，统一收到 28~30px 高、12px 字。
+   ============================================================================ */
+@media (max-width: 767.98px), (max-width: 1024px) and (orientation: portrait) {
+  /* 开关：视觉 34×18，热区 44px 由伪元素撑，不再撑大胶囊 */
+  .switch {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  .switch::before {
+    content: '';
+    position: absolute;
+    inset: -12px;
+    border-radius: 999px;
+  }
+
+  .toggle-row {
+    gap: 6px;
+  }
+
+  .toggle-label {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  /* 空间偏好四行：标签 11.5px，控件 28px 高 */
+  .row {
+    gap: 8px;
+  }
+
+  .row-label {
+    font-size: 11.5px;
+  }
+
+  .mini-select {
+    min-height: 28px;
+    max-width: 104px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    font-size: 12px;
+  }
+
+  .bgm-upload {
+    min-height: 28px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+  }
+
+  .bgm-row {
+    min-height: 34px;
+    padding: 4px 6px;
+  }
+
+  .bgm-name {
+    font-size: 12px;
+  }
+
+  .bgm-artist {
+    font-size: 10.5px;
+  }
+
+  .foot-input {
+    width: 96px;
+    min-height: 30px;
+    font-size: 16px; /* 16px 以下 iOS 聚焦会整页放大 */
+  }
+
+  .foot-label {
+    font-size: 11.5px;
+  }
+
+  /* 宠物花色：格子再小一号，别让 6 张图把一屏占满 */
+  .pet-grid {
+    gap: 8px;
+  }
+
+  .pet-tile {
+    min-height: 62px;
+    padding: 6px 4px;
+  }
+
+  .pet-name {
+    font-size: 11px;
+  }
+
+  .pet-foot {
+    padding-top: 6px;
+  }
+
+  /* 「关于我」：头像是 96px 的小照片，右侧信息不再被挤成竖条 */
+  .about-row {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .polaroid {
+    width: 96px;
+    padding: 5px 5px 4px;
+    border-radius: 4px;
+  }
+
+  .polaroid figcaption {
+    font-size: 9px;
+    line-height: 1.35;
+  }
+
+  /* 右下那张"同一张照片"的小拍立得在手机上纯属重复，收起 */
+  .polaroid-sm {
+    display: none;
+  }
+
+  .about-info {
+    gap: 6px;
+  }
+
+  .name {
+    font-size: 16px;
+  }
+
+  .uid {
+    font-size: 11px;
+  }
+
+  .quote {
+    margin: 2px 0;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .tag {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+  }
+
+  .edit-btn {
+    min-height: 30px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .note-row {
+    gap: 8px;
+  }
+
+  .sticky-note {
+    padding: 10px 12px;
+  }
+
+  .note-title {
+    font-size: 11px;
+  }
+
+  .note-text {
+    font-size: 12px;
+    line-height: 1.65;
+  }
+
+  .card-title {
+    font-size: 12.5px;
+  }
+
+  .card-sub {
+    font-size: 10.5px;
+  }
+
+  .script-line {
+    margin-top: 4px;
+    font-size: 12px;
+  }
+
+  .page-left,
+  .page-right {
+    gap: 10px;
+    padding: 12px 14px 14px;
+  }
+}
 </style>
